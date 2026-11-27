@@ -1,0 +1,830 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FileQuestion,
+  LayoutGrid,
+  List,
+  Minus,
+  Plus,
+  Search,
+  Star,
+  UploadCloud,
+  X,
+} from 'lucide-react'
+import {
+  ALLOWED_DOC_EXT,
+  MAX_UPLOAD_BYTES,
+  type DocCategoryWithCount,
+  type DocSort,
+  type DocumentDto,
+} from '@zhiji/shared'
+import { AppShell, NewMenu } from '@/components/AppShell'
+import { Dropdown, MenuItem, MenuDivider } from '@/components/Dropdown'
+import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/States'
+import { Modal, Field } from '@/components/Modal'
+import { SearchBox } from '@/components/todo-ui'
+import { FileIcon } from '@/components/FileIcon'
+import { useToast } from '@/components/Toast'
+import { api, upload } from '@/lib/api'
+import { fmtBytes, fmtTime } from '@/lib/format'
+import { useInvalidate } from '@/lib/queries'
+import { Link } from '@/App'
+
+const SORT_LABEL: Record<DocSort, string> = {
+  modified: '最近修改',
+  created: '最近创建',
+  name: '名称 A→Z',
+  size: '大小',
+}
+
+export function LibraryPage({ navigate, query }: { navigate: (to: string) => void; query: URLSearchParams }) {
+  const toast = useToast()
+  const invalidate = useInvalidate()
+
+  const starredOnly = query.get('filter') === 'starred'
+  const [catId, setCatId] = useState<string | undefined>(() => query.get('cat') ?? undefined)
+  const [q, setQ] = useState('')
+  const [sort, setSort] = useState<DocSort>('modified')
+  const [mode, setMode] = useState<'list' | 'grid'>('list')
+  const [uploadOpen, setUploadOpen] = useState(query.get('upload') === '1')
+  const [catModal, setCatModal] = useState(false)
+  const [renaming, setRenaming] = useState<DocumentDto | null>(null)
+
+  const [debouncedQ, setDebouncedQ] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(q.trim()), 200)
+    return () => clearTimeout(t)
+  }, [q])
+
+  const cats = useQuery({ queryKey: ['doc-categories'], queryFn: () => api.get<DocCategoryWithCount[]>('/library/categories') })
+  const storage = useQuery({ queryKey: ['doc-storage'], queryFn: () => api.get<{ usedBytes: number; quotaBytes: number; docCount: number }>('/library/storage') })
+  const docs = useQuery({
+    queryKey: ['docs', catId ?? '', debouncedQ, sort, starredOnly],
+    queryFn: () => {
+      const p = new URLSearchParams({ limit: '300', sort })
+      if (catId) p.set('categoryId', catId)
+      if (debouncedQ) p.set('q', debouncedQ)
+      if (starredOnly) p.set('starred', 'true')
+      return api.get<{ items: DocumentDto[]; total: number }>(`/library?${p}`)
+    },
+  })
+
+  const update = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Record<string, unknown> }) => api.patch(`/library/${id}`, patch),
+    onSuccess: () => invalidate(),
+    onError: (e: Error) => toast.error(e.message),
+  })
+  const remove = useMutation({
+    mutationFn: (id: string) => api.del(`/library/${id}`),
+    onSuccess: () => {
+      toast.success('文档已删除')
+      invalidate()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  const currentCat = useMemo(() => {
+    if (!catId) return null
+    for (const top of cats.data ?? []) {
+      if (top.id === catId) return { name: top.name, desc: `共 ${top.count} 篇`, id: top.id }
+      for (const child of top.children) {
+        if (child.id === catId) return { name: child.name, desc: `${top.name} · 共 ${child.count} 篇`, id: child.id }
+      }
+    }
+    return null
+  }, [catId, cats.data])
+
+  const pageTitle = starredOnly ? '收藏' : currentCat?.name ?? '全部文档'
+
+  return (
+    <AppShell
+      active={starredOnly ? 'starred' : 'library'}
+      title={starredOnly ? '收藏' : '知识库'}
+      subtitle={starredOnly ? '星标过的文档，集中在这里。' : '把你的文档、PPT、资料按分类整理好，随用随查。'}
+      actions={
+        <>
+          <button className="btn btn-ghost" onClick={() => setCatModal(true)}>
+            ＋ 新建分类
+          </button>
+          <button className="btn btn-primary" onClick={() => setUploadOpen(true)}>
+            <UploadCloud size={15} /> 上传文档
+          </button>
+          <NewMenu onNewTodo={() => navigate('/todos')} onNewNote={() => navigate('/notes?new=1')} onUpload={() => setUploadOpen(true)} />
+        </>
+      }
+    >
+      <div className="grid items-start gap-5 lg:grid-cols-[236px_1fr]">
+        {/* 分类树 */}
+        <aside className="flex flex-col gap-3.5 lg:sticky lg:top-[72px]">
+          <div className="card px-2 py-3">
+            <div className="px-2.5 pb-1.5 text-[11.5px] tracking-[0.4px] text-ink-3">分类目录</div>
+            <TreeItem
+              active={!catId && !starredOnly}
+              icon={<LayoutGrid size={13} />}
+              label="全部文档"
+              count={cats.data?.reduce((s, c) => s + c.count, 0)}
+              onClick={() => {
+                setCatId(undefined)
+                if (starredOnly) navigate('/library')
+              }}
+            />
+            {(cats.data ?? []).map((top) => (
+              <div key={top.id}>
+                <TreeItem
+                  active={catId === top.id}
+                  icon={<span className="text-[12px]">{top.icon}</span>}
+                  label={top.name}
+                  count={top.count}
+                  onClick={() => {
+                    setCatId(top.id)
+                    if (starredOnly) navigate('/library')
+                  }}
+                />
+                {top.children.map((c) => (
+                  <TreeItem
+                    key={c.id}
+                    sub
+                    active={catId === c.id}
+                    icon={<span className="text-[10px] text-ink-3">{c.icon}</span>}
+                    label={c.name}
+                    count={c.count}
+                    onClick={() => {
+                      setCatId(c.id)
+                      if (starredOnly) navigate('/library')
+                    }}
+                  />
+                ))}
+              </div>
+            ))}
+            <div className="my-2 h-px bg-line" />
+            <TreeItem active={starredOnly} icon={<Star size={13} />} label="我的收藏" onClick={() => navigate('/library?filter=starred')} />
+            <div className="px-2.5 pt-2 pb-1 text-[10.5px] text-ink-3">回收站将在后续版本提供</div>
+          </div>
+
+          <div className="card p-3.5">
+            {storage.data ? (
+              <>
+                <div className="mb-2 flex items-center justify-between text-[11.5px] text-ink-2">
+                  <span>存储空间</span>
+                  <span className="tabular-nums">
+                    {fmtBytes(storage.data.usedBytes)} / {fmtBytes(storage.data.quotaBytes)}
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-[#e8ecf3]">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#4b8bff] to-[#6f63f5] transition-[width] duration-500"
+                    style={{ width: `${Math.min(100, (storage.data.usedBytes / storage.data.quotaBytes) * 100).toFixed(1)}%` }}
+                  />
+                </div>
+                <div className="mt-2 text-[11px] leading-relaxed text-ink-3">当前为本地存储，可在偏好设置中调整配额。</div>
+              </>
+            ) : (
+              <div className="h-12 animate-pulse rounded-lg bg-[#f4f6f9]" />
+            )}
+          </div>
+        </aside>
+
+        {/* 文档区 */}
+        <section className="min-w-0">
+          <div className="mb-3.5 flex flex-wrap items-center gap-2">
+            <SearchBox value={q} onChange={setQ} placeholder="在此分类中搜索文档…" className="w-[220px]" />
+            <div className="ml-auto flex items-center gap-2">
+              <Dropdown
+                label="排序"
+                triggerClassName="btn btn-ghost !py-[7px] !text-[12.5px]"
+                trigger={
+                  <>
+                    {SORT_LABEL[sort]} <span className="opacity-50">▾</span>
+                  </>
+                }
+              >
+                {(close) => (
+                  <>
+                    {(Object.keys(SORT_LABEL) as DocSort[]).map((k) => (
+                      <MenuItem
+                        key={k}
+                        active={sort === k}
+                        onClick={() => {
+                          setSort(k)
+                          close()
+                        }}
+                      >
+                        {SORT_LABEL[k]}
+                      </MenuItem>
+                    ))}
+                  </>
+                )}
+              </Dropdown>
+              <div className="flex rounded-[9px] border border-line bg-white p-0.5">
+                <button
+                  className={`flex items-center gap-1 rounded-[7px] px-2 py-1 text-[12px] ${mode === 'list' ? 'bg-[#f1f3f7] font-medium text-ink' : 'text-ink-3'}`}
+                  onClick={() => setMode('list')}
+                  aria-label="列表视图"
+                >
+                  <List size={13} /> 列表
+                </button>
+                <button
+                  className={`flex items-center gap-1 rounded-[7px] px-2 py-1 text-[12px] ${mode === 'grid' ? 'bg-[#f1f3f7] font-medium text-ink' : 'text-ink-3'}`}
+                  onClick={() => setMode('grid')}
+                  aria-label="网格视图"
+                >
+                  <LayoutGrid size={13} /> 网格
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="card overflow-hidden">
+            <div className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-4">
+              <div className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-brand-soft text-brand">
+                <LayoutGrid size={16} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[14.5px] font-semibold">{pageTitle}</div>
+                <div className="text-[12px] text-ink-3">
+                  {docs.data ? `共 ${docs.data.total} 篇` : '加载中…'}
+                  {storage.data ? ` · 占用 ${fmtBytes(storage.data.usedBytes)}` : ''}
+                </div>
+              </div>
+              <div className="ml-auto flex gap-2">
+                {(currentCat || starredOnly) && (
+                  <button className="btn btn-ghost !py-[7px] !text-[12.5px]" onClick={() => navigate('/library')}>
+                    <ChevronLeft size={13} /> 返回全部
+                  </button>
+                )}
+                <button className="btn btn-ghost !py-[7px] !text-[12.5px]" onClick={() => setUploadOpen(true)}>
+                  <UploadCloud size={13} /> 上传到此
+                </button>
+              </div>
+            </div>
+
+            {docs.isLoading && <LoadingBlock rows={5} />}
+            {docs.error && <ErrorBlock message={(docs.error as Error).message} onRetry={() => docs.refetch()} />}
+
+            {docs.data && docs.data.items.length === 0 && (
+              <EmptyState
+                title={debouncedQ ? `没有找到与「${debouncedQ}」相关的文档` : starredOnly ? '还没有收藏文档' : '这里还没有文档'}
+                hint={debouncedQ ? '换个关键词，或上传新的文档。' : '支持 PDF / Word / PPT / Markdown / TXT，单文件不超过 50MB。'}
+                icon={<FileQuestion size={20} />}
+                action={
+                  <button className="btn btn-primary" onClick={() => setUploadOpen(true)}>
+                    <UploadCloud size={14} /> 上传文档
+                  </button>
+                }
+              />
+            )}
+
+            {docs.data && docs.data.items.length > 0 && mode === 'list' && (
+              <div className="overflow-x-auto scrollbar-thin">
+                <table className="w-full min-w-[640px] border-collapse text-[13px]">
+                  <thead>
+                    <tr className="text-left text-[11.5px] text-ink-3">
+                      <th className="px-5 py-2 font-medium">名称</th>
+                      <th className="px-3 py-2 font-normal">分类</th>
+                      <th className="px-3 py-2 text-right font-normal">大小</th>
+                      <th className="px-3 py-2 font-normal">修改时间</th>
+                      <th className="w-10 px-3 py-2" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {docs.data.items.map((d) => (
+                      <tr key={d.id} className="group border-t border-[#f4f6f9] transition-colors hover:bg-[#fafbfd]">
+                        <td className="max-w-0 px-5 py-2.5">
+                          <Link to={`/docs/${d.id}`} className="flex items-center gap-3">
+                            <FileIcon ext={d.ext} />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-medium text-ink group-hover:text-brand">{d.name}</span>
+                                {d.starred && <Star size={12} className="shrink-0 fill-warn text-warn" />}
+                              </div>
+                              <div className="truncate text-[11.5px] text-ink-3">{d.categoryPath}</div>
+                            </div>
+                          </Link>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className="tag bg-[#f1f3f7] text-ink-2">{d.categoryPath.split(' / ').pop()}</span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-[12px] tabular-nums text-ink-2">{fmtBytes(d.sizeBytes)}</td>
+                        <td className="px-3 py-2.5 text-[12px] text-ink-3">{fmtTime(d.updatedAt)}</td>
+                        <td className="px-3 py-2">
+                          <DocMenu
+                            doc={d}
+                            cats={cats.data ?? []}
+                            onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
+                            onRename={() => setRenaming(d)}
+                            onMove={(categoryId) => update.mutate({ id: d.id, patch: { categoryId } })}
+                            onDelete={() => remove.mutate(d.id)}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {docs.data && docs.data.items.length > 0 && mode === 'grid' && (
+              <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
+                {docs.data.items.map((d) => (
+                  <article key={d.id} className="group relative rounded-xl border border-line p-4 transition-[border-color,box-shadow] hover:border-[#dbe4f5] hover:shadow-[0_8px_20px_rgb(20_30_50/0.06)]">
+                    <Link to={`/docs/${d.id}`} className="absolute inset-0 z-0" aria-label={`打开 ${d.name}`}>{null}</Link>
+                    <div className="relative z-10 mb-2.5 flex items-start justify-between">
+                      <FileIcon ext={d.ext} size={36} />
+                      <DocMenu
+                        doc={d}
+                        cats={cats.data ?? []}
+                        onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
+                        onRename={() => setRenaming(d)}
+                        onMove={(categoryId) => update.mutate({ id: d.id, patch: { categoryId } })}
+                        onDelete={() => remove.mutate(d.id)}
+                      />
+                    </div>
+                    <div className="relative z-10 line-clamp-2 text-[13.5px] font-medium group-hover:text-brand">{d.name}</div>
+                    <div className="relative z-10 mt-1 truncate text-[11.5px] text-ink-3">{d.categoryPath}</div>
+                    <div className="relative z-10 mt-2.5 flex items-center justify-between text-[11.5px] text-ink-3">
+                      <span className="tabular-nums">{fmtBytes(d.sizeBytes)}</span>
+                      <span>{fmtTime(d.updatedAt)}</span>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <UploadModal
+        open={uploadOpen}
+        cats={cats.data ?? []}
+        defaultCategoryId={catId}
+        onClose={() => setUploadOpen(false)}
+        onDone={() => {
+          invalidate()
+          if (query.get('upload')) navigate('/library')
+        }}
+      />
+      <NewCategoryModal
+        open={catModal}
+        cats={cats.data ?? []}
+        onClose={() => setCatModal(false)}
+        onCreated={() => {
+          setCatModal(false)
+          invalidate()
+        }}
+      />
+      <RenameModal
+        doc={renaming}
+        onClose={() => setRenaming(null)}
+        onSave={(name) => {
+          if (renaming) update.mutate({ id: renaming.id, patch: { name } })
+          setRenaming(null)
+        }}
+      />
+    </AppShell>
+  )
+}
+
+function TreeItem({
+  label,
+  count,
+  active,
+  sub,
+  icon,
+  onClick,
+}: {
+  label: string
+  count?: number
+  active?: boolean
+  sub?: boolean
+  icon?: React.ReactNode
+  onClick: () => void
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex w-full items-center gap-2 rounded-[9px] py-[7px] text-left text-[13px] transition-colors ${
+        sub ? 'pl-7' : 'pl-2.5'
+      } ${active ? 'bg-brand-soft font-semibold text-brand' : 'text-ink-2 hover:bg-[#f6f8fb]'}`}
+    >
+      <span className="flex w-3.5 shrink-0 justify-center">{icon}</span>
+      <span className="flex-1 truncate">{label}</span>
+      {count !== undefined && <span className={`pr-1 text-[11.5px] tabular-nums ${active ? 'text-brand' : 'text-ink-3'}`}>{count}</span>}
+    </button>
+  )
+}
+
+function DocMenu({
+  doc,
+  cats,
+  onStar,
+  onRename,
+  onMove,
+  onDelete,
+}: {
+  doc: DocumentDto
+  cats: DocCategoryWithCount[]
+  onStar: () => void
+  onRename: () => void
+  onMove: (categoryId: string) => void
+  onDelete: () => void
+}) {
+  return (
+    <Dropdown
+      align="right"
+      label={`${doc.name} 的更多操作`}
+      triggerClassName="rounded-md p-1 text-ink-3 transition-colors hover:bg-[#eef2f8] hover:text-ink"
+      trigger={<span className="block text-[15px] leading-none">⋯</span>}
+    >
+      {(close) => (
+        <>
+          <MenuItem
+            icon={<ExternalLink size={13} />}
+            onClick={() => {
+              close()
+              window.location.href = `/docs/${doc.id}`
+            }}
+          >
+            打开预览
+          </MenuItem>
+          <MenuItem
+            icon={<Download size={13} />}
+            onClick={() => {
+              close()
+              window.location.href = `/api/library/public/${doc.id}/file?download=1`
+            }}
+          >
+            下载
+          </MenuItem>
+          <MenuItem
+            icon={<Star size={13} />}
+            onClick={() => {
+              close()
+              onStar()
+            }}
+          >
+            {doc.starred ? '取消收藏' : '收藏'}
+          </MenuItem>
+          <MenuItem
+            onClick={() => {
+              close()
+              onRename()
+            }}
+          >
+            重命名
+          </MenuItem>
+          <MenuDivider />
+          <div className="px-2.5 pb-1 pt-1 text-[11px] text-ink-3">移动到分类</div>
+          {cats.flatMap((top) => [
+            <MenuItem
+              key={top.id}
+              active={doc.categoryId === top.id}
+              onClick={() => {
+                close()
+                onMove(top.id)
+              }}
+            >
+              {top.name}
+            </MenuItem>,
+            ...top.children.map((c) => (
+              <MenuItem
+                key={c.id}
+                active={doc.categoryId === c.id}
+                onClick={() => {
+                  close()
+                  onMove(c.id)
+                }}
+              >
+                <span className="pl-2 text-ink-3">{top.name} / {c.name}</span>
+              </MenuItem>
+            )),
+          ])}
+          <MenuDivider />
+          <MenuItem
+            danger
+            onClick={() => {
+              close()
+              if (confirm(`删除「${doc.name}」？文件会一并从本地存储移除。`)) onDelete()
+            }}
+          >
+            删除
+          </MenuItem>
+        </>
+      )}
+    </Dropdown>
+  )
+}
+
+/* ---------------- 上传 ---------------- */
+
+function UploadModal({
+  open,
+  cats,
+  defaultCategoryId,
+  onClose,
+  onDone,
+}: {
+  open: boolean
+  cats: DocCategoryWithCount[]
+  defaultCategoryId?: string
+  onClose: () => void
+  onDone: () => void
+}) {
+  const toast = useToast()
+  const [files, setFiles] = useState<File[]>([])
+  const [categoryId, setCategoryId] = useState<string>('')
+  const [dragging, setDragging] = useState(false)
+  const [progress, setProgress] = useState<{ name: string; pct: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    setFiles([])
+    setProgress(null)
+    setBusy(false)
+    setCategoryId(defaultCategoryId ?? cats[0]?.id ?? '')
+  }, [open, defaultCategoryId, cats])
+
+  const addFiles = (list: FileList | File[]) => {
+    const incoming = Array.from(list)
+    const problems: string[] = []
+    const ok: File[] = []
+    for (const f of incoming) {
+      const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
+      if (!(ALLOWED_DOC_EXT as readonly string[]).includes(ext)) {
+        problems.push(`${f.name}：不支持的类型`)
+        continue
+      }
+      if (f.size > MAX_UPLOAD_BYTES) {
+        problems.push(`${f.name}：超过 50MB`)
+        continue
+      }
+      if (f.size === 0) {
+        problems.push(`${f.name}：文件为空`)
+        continue
+      }
+      ok.push(f)
+    }
+    if (problems.length) toast.error(problems.slice(0, 2).join('；') + (problems.length > 2 ? ` 等 ${problems.length} 个问题` : ''))
+    if (ok.length) setFiles((prev) => [...prev, ...ok].slice(0, 20))
+  }
+
+  const startUpload = async () => {
+    if (!files.length) return
+    if (!categoryId) return toast.error('请选择归档分类')
+    setBusy(true)
+    let okCount = 0
+    for (const f of files) {
+      setProgress({ name: f.name, pct: 0 })
+      const form = new FormData()
+      form.append('file', f)
+      form.append('categoryId', categoryId)
+      try {
+        await upload('/library/upload', form, (pct) => setProgress({ name: f.name, pct }))
+        okCount++
+      } catch (e) {
+        toast.error(`${f.name} 上传失败：${(e as Error).message}`)
+      }
+    }
+    setBusy(false)
+    setProgress(null)
+    if (okCount) {
+      toast.success(`已上传 ${okCount} 个文件`)
+      setFiles([])
+      onDone()
+      onClose()
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      title="上传文档"
+      onClose={onClose}
+      busy={busy}
+      width={520}
+      footer={
+        <>
+          <button className="btn btn-ghost" onClick={onClose} disabled={busy}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={!files.length || busy} onClick={startUpload}>
+            {busy ? `上传中 ${progress?.pct ?? 0}%` : `开始上传${files.length ? `（${files.length}）` : ''}`}
+          </button>
+        </>
+      }
+    >
+      <div
+        onDragOver={(e) => {
+          e.preventDefault()
+          setDragging(true)
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setDragging(false)
+          if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files)
+        }}
+        onClick={() => inputRef.current?.click()}
+        className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors ${
+          dragging ? 'border-brand bg-brand-soft' : 'border-[#dde3ec] bg-[#fafbfd] hover:border-brand hover:bg-[#f7faff]'
+        }`}
+      >
+        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-brand shadow-[0_2px_8px_rgb(20_30_50/0.08)]">
+          <UploadCloud size={20} />
+        </div>
+        <div className="text-[13.5px] font-medium">点击或拖拽文件到这里</div>
+        <div className="text-[11.5px] text-ink-3">支持 PDF / Word / PPT / Markdown / TXT，单文件不超过 50 MB</div>
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          className="hidden"
+          accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt"
+          onChange={(e) => {
+            if (e.target.files) addFiles(e.target.files)
+            e.target.value = ''
+          }}
+        />
+      </div>
+
+      {files.length > 0 && (
+        <ul className="mt-3 flex max-h-[160px] flex-col gap-1.5 overflow-y-auto scrollbar-thin">
+          {files.map((f, i) => (
+            <li key={`${f.name}-${i}`} className="flex items-center gap-2.5 rounded-lg border border-line px-2.5 py-1.5 text-[12.5px]">
+              <FileIcon ext={f.name.split('.').pop() ?? ''} size={22} />
+              <span className="min-w-0 flex-1 truncate">{f.name}</span>
+              <span className="shrink-0 tabular-nums text-ink-3">{fmtBytes(f.size)}</span>
+              <button
+                className="shrink-0 rounded p-0.5 text-ink-3 hover:text-danger disabled:opacity-40"
+                disabled={busy}
+                onClick={() => setFiles((prev) => prev.filter((_, idx) => idx !== i))}
+                aria-label={`移除 ${f.name}`}
+              >
+                <X size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {progress && (
+        <div className="mt-3">
+          <div className="mb-1 flex justify-between text-[11.5px] text-ink-2">
+            <span className="truncate">{progress.name}</span>
+            <span>{progress.pct}%</span>
+          </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-[#e8ecf3]">
+            <div className="h-full rounded-full bg-brand transition-[width] duration-150" style={{ width: `${progress.pct}%` }} />
+          </div>
+        </div>
+      )}
+
+      <div className="mt-4">
+        <Field label="归入分类">
+          <select className="input" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+            {cats.map((top) => (
+              <optgroup key={top.id} label={top.name}>
+                <option value={top.id}>{top.name}（根）</option>
+                {top.children.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {top.name} / {c.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </Field>
+      </div>
+    </Modal>
+  )
+}
+
+/* ---------------- 新建分类 ---------------- */
+
+function NewCategoryModal({
+  open,
+  cats,
+  onClose,
+  onCreated,
+}: {
+  open: boolean
+  cats: DocCategoryWithCount[]
+  onClose: () => void
+  onCreated: () => void
+}) {
+  const toast = useToast()
+  const [name, setName] = useState('')
+  const [parentId, setParentId] = useState('')
+  const [icon, setIcon] = useState('▤')
+  useEffect(() => {
+    if (open) {
+      setName('')
+      setParentId('')
+      setIcon('▤')
+    }
+  }, [open])
+
+  const create = useMutation({
+    mutationFn: () => api.post('/library/categories', { name: name.trim(), parentId: parentId || null, icon }),
+    onSuccess: () => {
+      toast.success('分类已创建')
+      onCreated()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  return (
+    <Modal
+      open={open}
+      title="新建分类"
+      onClose={onClose}
+      busy={create.isPending}
+      width={420}
+      footer={
+        <>
+          <button className="btn btn-ghost" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={!name.trim() || create.isPending} onClick={() => create.mutate()}>
+            创建分类
+          </button>
+        </>
+      }
+    >
+      <Field label="分类名称">
+        <input className="input" autoFocus maxLength={30} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：技术文档" onKeyDown={(e) => e.key === 'Enter' && name.trim() && create.mutate()} />
+      </Field>
+      <Field label="上级分类" hint="最多支持两级分类">
+        <select className="input" value={parentId} onChange={(e) => setParentId(e.target.value)}>
+          <option value="">（顶级分类）</option>
+          {cats.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="图标">
+        <div className="flex gap-1.5">
+          {['▤', '◲', '▦', '▣', '◱', '◨', '◉', '⚙'].map((i) => (
+            <button
+              key={i}
+              onClick={() => setIcon(i)}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg border text-[14px] ${
+                icon === i ? 'border-brand bg-brand-soft text-brand' : 'border-line text-ink-2'
+              }`}
+            >
+              {i}
+            </button>
+          ))}
+        </div>
+      </Field>
+    </Modal>
+  )
+}
+
+/* ---------------- 重命名 ---------------- */
+
+function RenameModal({ doc, onClose, onSave }: { doc: DocumentDto | null; onClose: () => void; onSave: (name: string) => void }) {
+  const [name, setName] = useState('')
+  useEffect(() => {
+    if (doc) setName(doc.name)
+  }, [doc])
+  return (
+    <Modal
+      open={doc != null}
+      title="重命名"
+      onClose={onClose}
+      width={400}
+      footer={
+        <>
+          <button className="btn btn-ghost" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={!name.trim()} onClick={() => onSave(name.trim())}>
+            保存
+          </button>
+        </>
+      }
+    >
+      <input
+        className="input"
+        autoFocus
+        value={name}
+        maxLength={120}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && name.trim()) onSave(name.trim())
+        }}
+      />
+      {doc && <p className="mt-2 text-[11.5px] text-ink-3">原扩展名 .{doc.ext} 会保留。</p>}
+    </Modal>
+  )
+}
+
+export { ChevronRight, Minus, Plus, Search }

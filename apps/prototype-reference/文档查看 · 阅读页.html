@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>知记 · 文档查看</title>
+<style>
+  :root{
+    --bg:#f7f8fa;--card:#fff;--text:#1c2230;--text-2:#5f6b7d;--text-3:#9aa4b2;--line:#eceef2;
+    --primary:#3f7dfb;--primary-soft:#eaf1ff;--green:#12a37b;--green-soft:#e7f7f1;
+    --amber:#e0a020;--amber-soft:#fdf5e4;--purple:#7a63e8;--purple-soft:#f0edfd;--red:#d9534f;
+    --radius:14px;--shadow:0 1px 2px rgba(20,30,50,.04),0 8px 24px rgba(20,30,50,.05);
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.7;-webkit-font-smoothing:antialiased;}
+  a{text-decoration:none;color:inherit;}
+  .layout{display:flex;min-height:100vh;}
+  .sidebar{width:232px;flex:0 0 232px;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:20px 14px;position:sticky;top:0;height:100vh;}
+  .brand{display:flex;align-items:center;gap:10px;padding:4px 8px 20px;}
+  .brand-logo{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,#4b8bff,#6f63f5);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;}
+  .brand-name{font-size:15px;font-weight:600;}.brand-sub{font-size:11px;color:var(--text-3);}
+  .nav{display:flex;flex-direction:column;gap:2px;}
+  .nav-title{font-size:11px;color:var(--text-3);padding:14px 10px 6px;letter-spacing:.5px;}
+  .nav-item{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:9px;color:var(--text-2);font-size:13.5px;}
+  .nav-item:hover{background:#f4f6fa;color:var(--text);}
+  .nav-item.active{background:var(--primary-soft);color:var(--primary);font-weight:600;}
+  .nav-item .ico{width:16px;text-align:center;font-size:14px;}
+  .nav-item .count{margin-left:auto;font-size:11px;background:#f0f2f6;color:var(--text-2);border-radius:20px;padding:1px 7px;}
+  .sidebar-foot{margin-top:auto;border-top:1px solid var(--line);padding-top:14px;display:flex;align-items:center;gap:10px;padding-left:6px;}
+  .avatar{width:30px;height:30px;border-radius:50%;background:#e8ecf3;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--text-2);font-weight:600;}
+  .user-name{font-size:12.5px;font-weight:600;}.user-meta{font-size:11px;color:var(--text-3);}
+
+  .main{flex:1;min-width:0;padding:22px 34px 48px;}
+  .crumb{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-3);margin-bottom:16px;}
+  .crumb a{color:var(--text-2);}
+  .crumb a:hover{color:var(--primary);}
+  .crumb .sep{color:#cbd2dd;}
+
+  .doc-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:18px;}
+  .doc-title-wrap{display:flex;gap:14px;}
+  .f-ico{width:46px;height:46px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;flex:0 0 46px;background:#fdecec;color:var(--red);}
+  .doc-title{font-size:20px;font-weight:650;line-height:1.4;}
+  .doc-meta{display:flex;align-items:center;gap:14px;margin-top:6px;flex-wrap:wrap;font-size:12.5px;color:var(--text-3);}
+  .tag{font-size:11px;border-radius:20px;padding:1px 9px;font-weight:500;background:#f1f3f7;color:var(--text-2);}
+  .head-btns{display:flex;gap:10px;flex-wrap:wrap;}
+  .btn{display:inline-flex;align-items:center;gap:6px;border-radius:10px;padding:8px 14px;font-size:12.5px;font-weight:600;border:1px solid transparent;cursor:pointer;white-space:nowrap;}
+  .btn-primary{background:var(--primary);color:#fff;box-shadow:0 4px 12px rgba(63,125,251,.22);}
+  .btn-ghost{background:#fff;border-color:var(--line);color:var(--text-2);}
+
+  .viewer-grid{display:grid;grid-template-columns:1fr 280px;gap:20px;align-items:start;}
+
+  /* 文档阅读区 */
+  .paper{background:#fff;border-radius:var(--radius);box-shadow:var(--shadow);padding:32px 40px;}
+  .paper h2{font-size:16px;font-weight:650;margin:24px 0 10px;}
+  .paper h2:first-child{margin-top:0;}
+  .paper p{font-size:13.5px;color:#3a4354;margin-bottom:12px;}
+  .paper ul{margin:0 0 14px 20px;color:#3a4354;font-size:13.5px;}
+  .paper li{margin-bottom:6px;}
+  .paper .fig{background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:26px;text-align:center;color:var(--text-3);font-size:12.5px;margin:14px 0;}
+  .paper table{width:100%;border-collapse:collapse;margin:12px 0;font-size:12.5px;}
+  .paper th{text-align:left;background:#fafbfd;color:var(--text-2);font-weight:600;padding:9px 12px;border:1px solid var(--line);}
+  .paper td{padding:9px 12px;border:1px solid var(--line);color:#3a4354;}
+
+  /* 阅读工具条 */
+  .paper-bar{display:flex;align-items:center;gap:10px;background:#fff;border-radius:12px;padding:8px 14px;margin-bottom:14px;box-shadow:var(--shadow);font-size:12.5px;color:var(--text-2);}
+  .paper-bar .pager{margin-left:auto;display:flex;align-items:center;gap:12px;color:var(--text-3);}
+  .paper-bar .pager b{color:var(--text);font-weight:600;}
+
+  /* 右侧信息 */
+  .info-card{background:#fff;border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px;margin-bottom:16px;}
+  .info-title{font-size:13px;font-weight:650;margin-bottom:12px;}
+  .kv{display:flex;justify-content:space-between;font-size:12.5px;padding:7px 0;border-bottom:1px dashed var(--line);}
+  .kv:last-child{border-bottom:none;}
+  .kv .k{color:var(--text-3);}
+  .kv .v{color:var(--text);font-weight:500;}
+  .outline a{display:block;font-size:12.5px;color:var(--text-2);padding:6px 0 6px 12px;border-left:2px solid var(--line);}
+  .outline a:hover{color:var(--primary);border-left-color:var(--primary);}
+  .outline a.on{color:var(--primary);border-left-color:var(--primary);font-weight:600;background:var(--primary-soft);border-radius:0 6px 6px 0;}
+  .rel a{display:block;font-size:12.5px;color:var(--text-2);padding:7px 0;border-bottom:1px dashed var(--line);}
+  .rel a:last-child{border-bottom:none;}
+  .rel a:hover{color:var(--primary);}
+  .rel .r-type{font-size:10.5px;color:var(--text-3);margin-left:6px;}
+
+
+  .doc-search{border:none;outline:none;font-size:12.5px;color:var(--text-2);background:transparent;font-family:inherit;width:170px;}
+  .doc-search::placeholder{color:var(--text-3);}
+  .zoom{text-decoration:none;color:var(--text-2);font-size:14px;padding:0 4px;border-radius:5px;}
+  .zoom:hover{background:#eef2f8;color:var(--primary);}
+  .zoom-val{min-width:40px;text-align:center;color:var(--text);font-weight:500;}
+  .pager a{text-decoration:none;color:var(--text-2);}
+  .pager a:hover{color:var(--primary);}
+  .outline a{text-decoration:none;}
+  /* 提示弹层 */
+  .modal-mask{position:fixed;inset:0;background:rgba(20,28,44,.34);display:none;align-items:center;justify-content:center;z-index:100;}
+  .modal-mask:target{display:flex;}
+  .modal{background:#fff;border-radius:16px;width:420px;max-width:calc(100% - 32px);box-shadow:0 24px 60px rgba(20,30,50,.24);padding:22px 24px;}
+  .modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;}
+  .modal-head h3{font-size:16px;font-weight:650;}
+  .modal-close{font-size:18px;color:var(--text-3);text-decoration:none;line-height:1;}
+  .modal p{font-size:13px;color:var(--text-2);line-height:1.8;}
+  .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:16px;}
+  @media (max-width:1080px){.viewer-grid{grid-template-columns:1fr;}.sidebar{display:none;}.main{padding:18px;}}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-logo">知</div><div><div class="brand-name">知记</div><div class="brand-sub">Personal Knowledge</div></div></div>
+    <nav class="nav">
+      <div class="nav-title">工作台</div>
+      <a class="nav-item" href="../知记 V1/首页 · 工作台总览.html" target="_top"><span class="ico">◈</span>首页</a>
+      <a class="nav-item" href="../知记 V1/待办中心.html" target="_top"><span class="ico">☑</span>待办<span class="count">5</span></a>
+      <a class="nav-item" href="../知记 V1/笔记.html" target="_top"><span class="ico">✎</span>笔记<span class="count">12</span></a>
+      <div class="nav-title">知识库</div>
+      <a class="nav-item active" href="../知记 V1/知识库 · 文档管理.html" target="_top"><span class="ico">▤</span>全部文档</a>
+      <a class="nav-item" href="../知记 V1/知识库 · 文档管理.html" target="_top"><span class="ico">☆</span>收藏</a>
+      <a class="nav-item" href="../知记 V1/首页 · 工作台总览.html" target="_top"><span class="ico">⇄</span>同步设置</a>
+    </nav>
+    <div class="sidebar-foot"><div class="avatar">张</div><div><div class="user-name">张先生</div><div class="user-meta">本地存储 · 已同步</div></div></div>
+  </aside>
+
+  <main class="main">
+    <div class="crumb">
+      <a href="../知记 V1/知识库 · 文档管理.html" target="_top">知识库</a><span class="sep">/</span>
+      <a href="/products/view?code=PROTOTYPE_DD4B85B2093447E7#cat-tech" target="_top">技术文档</a><span class="sep">/</span>
+      <a href="/products/view?code=PROTOTYPE_DD4B85B2093447E7#cat-arch" target="_top">架构设计</a><span class="sep">/</span>
+      <a href="../知记 V1/知识库 · 文档管理.html" target="_top" style="color:var(--text-3);">系统架构设计说明 V2.3</a>
+    </div>
+
+    <div class="doc-head">
+      <div class="doc-title-wrap">
+        <div class="f-ico">PDF</div>
+        <div>
+          <div class="doc-title">系统架构设计说明 V2.3</div>
+          <div class="doc-meta">
+            <span class="tag">技术文档 · 架构设计</span>
+            <span>2.4 MB</span>
+            <span>共 18 页</span>
+            <span>更新于 昨天 16:42</span>
+          </div>
+        </div>
+      </div>
+      <div class="head-btns">
+        <a class="btn btn-ghost" href="#dl-tip">↓ 下载</a>
+        <a class="btn btn-ghost" href="../知记 V1/知识库 · 文档管理.html" target="_top">☆ 收藏</a>
+        <a class="btn btn-primary" href="#open-tip">↗ 用其它应用打开</a>
+      </div>
+    </div>
+
+    <div class="viewer-grid">
+      <!-- 阅读区 -->
+      <section>
+        <div class="paper-bar">
+          <input class="doc-search" type="text" placeholder="⌕ 在文档中搜索">
+          <span style="color:#d3d9e3;">|</span>
+          <a class="zoom" href="#zoom-out">－</a>
+          <span class="zoom-val">100%</span>
+          <a class="zoom" href="#zoom-in">＋</a>
+          <div class="pager"><a href="#">‹ 上一页</a><span><b>1</b> / 18</span><a href="#page-2">下一页 ›</a></div>
+        </div>
+
+        <div class="paper">
+          <h2 id="sec-1">1　概述</h2>
+          <p>本文描述知记个人知识库的总体架构，用于指导本版本（V2.3）的功能演进与部署实施。系统面向个人用户，提供待办、笔记与知识库三大核心能力，默认支持本地部署，并可切换至云端存储。</p>
+
+          <h2 id="sec-2">2　总体架构</h2>
+          <p>系统采用前后端分离的结构，前端为原生页面应用，后端提供轻量的同步与索引服务，数据层支持本地文件与对象存储两种模式。</p>
+          <div class="fig">架构示意图占位 · 前端应用 / 同步服务 / 存储层</div>
+
+          <h2 id="sec-3">3　核心模块</h2>
+          <table>
+            <thead><tr><th style="width:26%;">模块</th><th>职责</th></tr></thead>
+            <tbody>
+              <tr><td>待办中心</td><td>任务的创建、分组、到期提醒与完成归档</td></tr>
+              <tr><td>笔记</td><td>富文本与 Markdown 记录，支持分类标签</td></tr>
+              <tr><td>知识库</td><td>文档上传、分类管理、在线预览与检索</td></tr>
+              <tr><td>同步与存储</td><td>本地与云端双模存储，负责冲突处理与增量同步</td></tr>
+            </tbody>
+          </table>
+
+          <h2 id="sec-4">4　数据流</h2>
+          <ul>
+            <li>用户在前端产生内容，先写入本地存储，保证离线可用；</li>
+            <li>同步服务在后台按增量方式上传变更，并拉取远端更新；</li>
+            <li>发生冲突时以「最后修改时间 + 操作日志」合并，冲突记录留档。</li>
+          </ul>
+
+          <h2 id="sec-5">5　部署与运维</h2>
+          <p>支持单机本地部署（Docker 一键拉起）与云端托管部署两种方式。默认开启自动备份，备份周期可在同步设置中调整。</p>
+        </div>
+      </section>
+
+      <!-- 右侧信息 -->
+      <aside>
+        <div class="info-card">
+          <div class="info-title">文档信息</div>
+          <div class="kv"><span class="k">类型</span><span class="v">PDF 文档</span></div>
+          <div class="kv"><span class="k">所属分类</span><span class="v">技术文档 / 架构设计</span></div>
+          <div class="kv"><span class="k">大小</span><span class="v">2.4 MB</span></div>
+          <div class="kv"><span class="k">页数</span><span class="v">18 页</span></div>
+          <div class="kv"><span class="k">创建时间</span><span class="v">11 月 12 日</span></div>
+          <div class="kv"><span class="k">最近修改</span><span class="v">昨天 16:42</span></div>
+        </div>
+
+        <div class="info-card">
+          <div class="info-title">文档目录</div>
+          <div class="outline">
+            <a class="on" href="#sec-1">1　概述</a>
+            <a href="#sec-2">2　总体架构</a>
+            <a href="#sec-3">3　核心模块</a>
+            <a href="#sec-4">4　数据流</a>
+            <a href="#sec-5">5　部署与运维</a>
+          </div>
+        </div>
+
+        <div class="info-card">
+          <div class="info-title">相关文档</div>
+          <div class="rel">
+            <a href="/products/view?code=PROTOTYPE_DD4B85B2093447E7#doc-perm" target="_top">权限模块接口文档 <span class="r-type">DOC</span></a>
+            <a href="/products/view?code=PROTOTYPE_DD4B85B2093447E7#doc-local" target="_top">本地优先应用的冲突解决思路 <span class="r-type">MD</span></a>
+            <a href="/products/view?code=PROTOTYPE_DD4B85B2093447E7#doc-review" target="_top">产品原型评审问题清单 <span class="r-type">PDF</span></a>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+  <!-- 下载提示 -->
+  <div class="modal-mask" id="dl-tip">
+    <div class="modal">
+      <div class="modal-head"><h3>下载文档</h3><a class="modal-close" href="#">✕</a></div>
+      <p>将下载「系统架构设计说明 V2.3.pdf」（2.4 MB）到本地。本地部署时直接保存到下载目录，云端部署会从对象存储拉取。</p>
+      <div class="modal-actions"><a class="btn btn-ghost" href="#">取消</a><a class="btn btn-primary" href="#">开始下载</a></div>
+    </div>
+  </div>
+
+  <!-- 其它应用打开 -->
+  <div class="modal-mask" id="open-tip">
+    <div class="modal">
+      <div class="modal-head"><h3>用其它应用打开</h3><a class="modal-close" href="#">✕</a></div>
+      <p>该文档将交给系统默认的 PDF 阅读器打开。也可以选择用浏览器内置预览继续在线阅读。</p>
+      <div class="modal-actions"><a class="btn btn-ghost" href="#">取消</a><a class="btn btn-primary" href="#">用默认应用打开</a></div>
+    </div>
+  </div>
+  </main>
+</div>
+</body>
+</html>

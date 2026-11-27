@@ -1,0 +1,182 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowRight, CheckSquare, CornerDownLeft, FileText, PenLine, Search } from 'lucide-react'
+import { api } from '@/lib/api'
+import type { SearchResults } from '@zhiji/shared'
+
+/**
+ * 全局搜索（⌘K / Ctrl+K）：
+ * - 打开时聚焦，↑↓ 选择，Enter 跳转，Esc 关闭
+ * - 输入 150ms 防抖后请求 /api/search，三类结果分组展示
+ */
+export function GlobalSearch() {
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const [cursor, setCursor] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setOpen(true)
+      }
+      if (e.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  useEffect(() => {
+    if (open) setTimeout(() => inputRef.current?.focus(), 30)
+    else {
+      setQ('')
+      setCursor(0)
+    }
+  }, [open])
+
+  const [debounced, setDebounced] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(q.trim()), 150)
+    return () => clearTimeout(t)
+  }, [q])
+
+  const { data, isFetching } = useQuery({
+    queryKey: ['search', debounced],
+    queryFn: () => api.get<SearchResults>(`/search?q=${encodeURIComponent(debounced)}`),
+    enabled: open && debounced.length > 0,
+    staleTime: 10_000,
+  })
+
+  const flat = useMemo(() => {
+    if (!data) return []
+    return [
+      ...data.todos.map((t) => ({ kind: 'todo' as const, id: t.id, title: t.title, meta: t.listName, href: `/todos?focus=${t.id}` })),
+      ...data.notes.map((n) => ({ kind: 'note' as const, id: n.id, title: n.title, meta: `${n.category}${n.folderName ? ' · ' + n.folderName : ''}`, href: `/notes?note=${n.id}` })),
+      ...data.documents.map((d) => ({ kind: 'doc' as const, id: d.id, title: d.name, meta: d.categoryPath, href: `/docs/${d.id}` })),
+    ]
+  }, [data])
+
+  useEffect(() => setCursor(0), [debounced])
+
+  const go = (href: string) => {
+    setOpen(false)
+    window.history.pushState({}, '', href)
+    window.dispatchEvent(new Event('zhiji:navigate'))
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setCursor((c) => Math.min(flat.length - 1, c + 1))
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setCursor((c) => Math.max(0, c - 1))
+    } else if (e.key === 'Enter' && flat[cursor]) {
+      e.preventDefault()
+      go(flat[cursor].href)
+    }
+  }
+
+  const grouped = [
+    { kind: 'todo', label: '待办', icon: <CheckSquare size={13} />, rows: flat.filter((x) => x.kind === 'todo') },
+    { kind: 'note', label: '笔记', icon: <PenLine size={13} />, rows: flat.filter((x) => x.kind === 'note') },
+    { kind: 'doc', label: '文档', icon: <FileText size={13} />, rows: flat.filter((x) => x.kind === 'doc') },
+  ].filter((g) => g.rows.length)
+
+  return (
+    <>
+      <button
+        onClick={() => setOpen(true)}
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-line bg-white px-3 py-2 text-left text-[13px] text-ink-3 transition-colors hover:border-[#d7dfeb] hover:text-ink-2 md:max-w-[320px]"
+        aria-label="搜索（⌘K）"
+      >
+        <Search size={14} className="shrink-0" />
+        <span className="flex-1 truncate">搜索笔记、文档、待办…</span>
+        <kbd className="hidden rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 sm:block">⌘K</kbd>
+      </button>
+
+      {open && (
+        <div
+          className="fixed inset-0 z-[120] flex items-start justify-center bg-[rgb(20_28_44/0.32)] px-4 pt-[12vh] backdrop-blur-[2px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setOpen(false)
+          }}
+        >
+          <div
+            role="dialog"
+            aria-label="全局搜索"
+            className="rise-in w-full max-w-[560px] overflow-hidden rounded-2xl border border-[#e6eaf1] bg-white shadow-[0_28px_70px_rgb(20_30_50/0.26)]"
+          >
+            <div className="flex items-center gap-2.5 border-b border-line px-4">
+              <Search size={16} className="shrink-0 text-ink-3" />
+              <input
+                ref={inputRef}
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                onKeyDown={onKeyDown}
+                placeholder="搜索待办、笔记标题或正文、文档名…"
+                className="flex-1 bg-transparent py-3.5 text-[14px] outline-none placeholder:text-ink-3"
+              />
+              <button onClick={() => setOpen(false)} className="rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 hover:text-ink">
+                Esc
+              </button>
+            </div>
+
+            <div className="max-h-[52vh] overflow-y-auto scrollbar-thin p-2">
+              {!debounced && (
+                <div className="px-3 py-6 text-center text-[12.5px] text-ink-3">
+                  输入关键词开始搜索，支持 <kbd className="rounded border border-line px-1">↑</kbd>{' '}
+                  <kbd className="rounded border border-line px-1">↓</kbd> 选择、<kbd className="rounded border border-line px-1">Enter</kbd> 打开
+                </div>
+              )}
+              {debounced && isFetching && !data && <div className="px-3 py-6 text-center text-[12.5px] text-ink-3">搜索中…</div>}
+              {debounced && data && flat.length === 0 && (
+                <div className="px-3 py-8 text-center text-[12.5px] text-ink-3">
+                  没有找到与「{debounced}」相关的内容
+                </div>
+              )}
+              {grouped.map((g) => (
+                <div key={g.kind} className="mb-1">
+                  <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[11px] text-ink-3">
+                    {g.icon}
+                    {g.label}
+                  </div>
+                  {g.rows.map((row) => {
+                    const idx = flat.indexOf(row)
+                    return (
+                      <button
+                        key={`${row.kind}-${row.id}`}
+                        onMouseEnter={() => setCursor(idx)}
+                        onClick={() => go(row.href)}
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                          idx === cursor ? 'bg-brand-soft' : 'hover:bg-[#f7f9fc]'
+                        }`}
+                      >
+                        <span className={`min-w-0 flex-1 truncate text-[13px] ${idx === cursor ? 'text-brand' : 'text-ink'}`}>
+                          {row.title}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-ink-3">{row.meta}</span>
+                        {idx === cursor && <CornerDownLeft size={12} className="shrink-0 text-brand" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
+            </div>
+
+            {flat.length > 0 && (
+              <div className="flex items-center justify-between border-t border-line px-4 py-2 text-[11px] text-ink-3">
+                <span>{flat.length} 条结果</span>
+                <span className="flex items-center gap-1">
+                  查看全部 <ArrowRight size={11} />
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+

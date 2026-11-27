@@ -1,0 +1,288 @@
+import { z } from 'zod'
+
+/* ---------- 通用 ---------- */
+
+/** 时间戳统一为 UTC 毫秒 */
+export type Millis = number
+
+export const Id = z.string().min(1).max(64)
+export const IsoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期应为 YYYY-MM-DD')
+
+export const PagedQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(500).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+})
+export type PagedQuery = z.infer<typeof PagedQuery>
+
+/* ---------- 待办 ---------- */
+
+export const Priority = z.enum(['normal', 'high'])
+export type Priority = z.infer<typeof Priority>
+
+export const TodoListView = z.enum(['open', 'today', 'week', 'overdue', 'done', 'all'])
+export type TodoListView = z.infer<typeof TodoListView>
+
+/** 清单 + 未完成数（GET /todos/lists 返回） */
+export interface TodoListDto {
+  id: string
+  name: string
+  color: string
+  sortOrder: number
+  createdAt: Millis
+  updatedAt: Millis
+}
+
+export interface TodoListWithCount extends TodoListDto {
+  openCount: number
+}
+
+export interface TodoDto {
+  id: string
+  title: string
+  note: string | null
+  listId: string
+  listName: string
+  priority: Priority
+  /** UTC 毫秒；null = 无截止时间 */
+  dueAt: Millis | null
+  done: boolean
+  completedAt: Millis | null
+  createdAt: Millis
+  updatedAt: Millis
+}
+
+export const TodoCreateInput = z.object({
+  title: z.string().trim().min(1, '待办内容不能为空').max(200),
+  listId: Id,
+  priority: Priority.default('normal'),
+  dueAt: z.number().int().nullable().default(null),
+  note: z.string().max(2000).nullable().default(null),
+})
+export type TodoCreateInput = z.infer<typeof TodoCreateInput>
+
+export const TodoUpdateInput = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    listId: Id,
+    priority: Priority,
+    dueAt: z.number().int().nullable(),
+    note: z.string().max(2000).nullable(),
+    done: z.boolean(),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, { message: '没有需要更新的字段' })
+export type TodoUpdateInput = z.infer<typeof TodoUpdateInput>
+
+export const TodoListInput = z.object({
+  name: z.string().trim().min(1, '清单名称不能为空').max(20),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#5f6b7d'),
+  sortOrder: z.number().int().optional(),
+})
+export type TodoListInput = z.infer<typeof TodoListInput>
+
+export const TodoListPatch = TodoListInput.partial().refine((v) => Object.keys(v).length > 0, {
+  message: '没有需要更新的字段',
+})
+export type TodoListPatch = z.infer<typeof TodoListPatch>
+
+/* ---------- 笔记 ---------- */
+
+export const NoteCategory = z.enum(['方法论', '会议', '读书', '碎片', '生活'])
+export type NoteCategory = z.infer<typeof NoteCategory>
+
+export const NOTE_CATEGORY_STYLE: Record<NoteCategory, { color: string; soft: string }> = {
+  方法论: { color: '#7a63e8', soft: '#f0edfd' },
+  会议: { color: '#3f7dfb', soft: '#eaf1ff' },
+  读书: { color: '#e0a020', soft: '#fdf5e4' },
+  碎片: { color: '#5f6b7d', soft: '#f1f3f7' },
+  生活: { color: '#12a37b', soft: '#e7f7f1' },
+}
+
+export interface NoteFolderDto {
+  id: string
+  name: string
+  parentId: string | null
+  sortOrder: number
+  createdAt: Millis
+  updatedAt: Millis
+}
+
+export interface NoteDto {
+  id: string
+  title: string
+  content: string
+  category: NoteCategory
+  folderId: string | null
+  folderName: string | null
+  starred: boolean
+  createdAt: Millis
+  updatedAt: Millis
+}
+
+export const FolderInput = z.object({
+  name: z.string().trim().min(1, '名称不能为空').max(30),
+  parentId: Id.nullable().default(null),
+  sortOrder: z.number().int().optional(),
+})
+export type FolderInput = z.infer<typeof FolderInput>
+
+export const FolderPatch = FolderInput.partial().refine((v) => Object.keys(v).length > 0, {
+  message: '没有需要更新的字段',
+})
+export type FolderPatch = z.infer<typeof FolderPatch>
+
+export const NoteCreateInput = z.object({
+  title: z.string().trim().min(1, '标题不能为空').max(120),
+  content: z.string().max(200_000).optional(),
+  category: NoteCategory.default('碎片'),
+  folderId: Id.nullable().default(null),
+})
+export type NoteCreateInput = z.infer<typeof NoteCreateInput>
+
+export const NoteUpdateInput = NoteCreateInput.partial()
+  .extend({ starred: z.boolean() })
+  .refine((v) => Object.keys(v).length > 0, { message: '没有需要更新的字段' })
+export type NoteUpdateInput = z.infer<typeof NoteUpdateInput>
+
+export const NoteListQuery = PagedQuery.extend({
+  q: z.string().max(100).optional(),
+  folderId: z.union([Id, z.literal('none')]).optional(),
+  category: NoteCategory.optional(),
+  starred: z.coerce.boolean().optional(),
+})
+export type NoteListQuery = z.infer<typeof NoteListQuery>
+
+/* ---------- 知识库 ---------- */
+
+export const ALLOWED_DOC_EXT = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'md', 'txt'] as const
+export type DocExt = (typeof ALLOWED_DOC_EXT)[number]
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+export const DocSort = z.enum(['modified', 'created', 'name', 'size'])
+export type DocSort = z.infer<typeof DocSort>
+
+export interface DocCategoryDto {
+  id: string
+  name: string
+  parentId: string | null
+  icon: string
+  sortOrder: number
+  createdAt: Millis
+  updatedAt: Millis
+}
+
+export interface DocumentDto {
+  id: string
+  name: string
+  categoryId: string
+  categoryPath: string
+  ext: DocExt
+  mime: string
+  sizeBytes: number
+  pageCount: number | null
+  starred: boolean
+  lastViewedAt: Millis | null
+  createdAt: Millis
+  updatedAt: Millis
+}
+
+export const DocCategoryInput = z.object({
+  name: z.string().trim().min(1, '分类名称不能为空').max(30),
+  parentId: Id.nullable().default(null),
+  icon: z.string().max(8).default('▤'),
+  sortOrder: z.number().int().optional(),
+})
+export type DocCategoryInput = z.infer<typeof DocCategoryInput>
+
+export const DocCategoryPatch = DocCategoryInput.partial().refine((v) => Object.keys(v).length > 0, {
+  message: '没有需要更新的字段',
+})
+export type DocCategoryPatch = z.infer<typeof DocCategoryPatch>
+
+export const DocUpdateInput = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    categoryId: Id,
+    starred: z.boolean(),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, { message: '没有需要更新的字段' })
+export type DocUpdateInput = z.infer<typeof DocUpdateInput>
+
+export const DocListQuery = PagedQuery.extend({
+  q: z.string().max(100).optional(),
+  categoryId: z.union([Id, z.literal('none')]).optional(),
+  sort: DocSort.default('modified'),
+  starred: z.coerce.boolean().optional(),
+})
+export type DocListQuery = z.infer<typeof DocListQuery>
+
+/* ---------- 统计 / 首页 ---------- */
+
+export interface Counts {
+  documents: number
+  notes: number
+  todos: number
+}
+
+export interface DocCategoryWithCount extends DocCategoryDto {
+  count: number
+  children: DocCategoryWithCount[]
+}
+
+export interface OverviewDto {
+  greeting: string
+  nickname: string
+  counts: Counts
+  storage: { usedBytes: number; quotaBytes: number; docCount: number }
+  todayTodos: TodoDto[]
+  todayTodoCount: number
+  dueSoonCount: number
+  recentNotes: NoteDto[]
+  noteCount: number
+  docCategories: { id: string; name: string; icon: string; meta: string; count: number }[]
+  recentDocs: DocumentDto[]
+  docCount: number
+}
+
+export interface SearchResults {
+  q: string
+  todos: TodoDto[]
+  notes: NoteDto[]
+  documents: DocumentDto[]
+}
+
+/* ---------- 设置 ---------- */
+
+export const Settings = z.object({
+  nickname: z.string().trim().min(1).max(20),
+  storageQuotaGb: z.number().min(1).max(1000),
+  dataDir: z.string(),
+})
+export type Settings = z.infer<typeof Settings>
+
+export const SettingsPatch = Settings.omit({ dataDir: true }).partial()
+export type SettingsPatch = z.infer<typeof SettingsPatch>
+
+/* ---------- API 信封 ---------- */
+
+export type ApiOk<T> = { ok: true; data: T }
+export type ApiErr = {
+  ok: false
+  error: { code: ErrorCode; message: string; details?: unknown }
+}
+export type ApiResult<T> = ApiOk<T> | ApiErr
+
+export type ErrorCode =
+  | 'VALIDATION'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'FILE_TOO_LARGE'
+  | 'UNSUPPORTED_TYPE'
+  | 'INTERNAL'
+
+export const PAGE_SIZES = {
+  home: 5,
+  notes: 24,
+  docs: 50,
+}

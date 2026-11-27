@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>知记 · 待办</title>
+<style>
+  :root{
+    --bg:#f7f8fa;--card:#fff;--text:#1c2230;--text-2:#5f6b7d;--text-3:#9aa4b2;--line:#eceef2;
+    --primary:#3f7dfb;--primary-soft:#eaf1ff;--green:#12a37b;--green-soft:#e7f7f1;
+    --amber:#e0a020;--amber-soft:#fdf5e4;--purple:#7a63e8;--purple-soft:#f0edfd;--red:#d9534f;
+    --radius:14px;--shadow:0 1px 2px rgba(20,30,50,.04),0 8px 24px rgba(20,30,50,.05);
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+  a{text-decoration:none;color:inherit;}
+  .layout{display:flex;min-height:100vh;}
+  .sidebar{width:232px;flex:0 0 232px;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:20px 14px;position:sticky;top:0;height:100vh;}
+  .brand{display:flex;align-items:center;gap:10px;padding:4px 8px 20px;}
+  .brand-logo{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,#4b8bff,#6f63f5);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;}
+  .brand-name{font-size:15px;font-weight:600;}
+  .brand-sub{font-size:11px;color:var(--text-3);}
+  .nav{display:flex;flex-direction:column;gap:2px;}
+  .nav-title{font-size:11px;color:var(--text-3);padding:14px 10px 6px;letter-spacing:.5px;}
+  .nav-item{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:9px;color:var(--text-2);font-size:13.5px;}
+  .nav-item:hover{background:#f4f6fa;color:var(--text);}
+  .nav-item.active{background:var(--primary-soft);color:var(--primary);font-weight:600;}
+  .nav-item .ico{width:16px;text-align:center;font-size:14px;}
+  .nav-item .count{margin-left:auto;font-size:11px;background:#f0f2f6;color:var(--text-2);border-radius:20px;padding:1px 7px;}
+  .nav-item.active .count{background:#d9e5ff;color:var(--primary);}
+  .sidebar-foot{margin-top:auto;border-top:1px solid var(--line);padding-top:14px;display:flex;align-items:center;gap:10px;padding-left:6px;}
+  .avatar{width:30px;height:30px;border-radius:50%;background:#e8ecf3;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--text-2);font-weight:600;}
+  .user-name{font-size:12.5px;font-weight:600;}.user-meta{font-size:11px;color:var(--text-3);}
+
+  .main{flex:1;min-width:0;padding:26px 34px 48px;max-width:1120px;}
+  .page-head{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:22px;gap:16px;}
+  .page-head h1{font-size:21px;font-weight:650;}
+  .page-head p{font-size:13px;color:var(--text-3);margin-top:3px;}
+  .head-actions{display:flex;gap:10px;}
+  .btn{display:inline-flex;align-items:center;gap:6px;border-radius:10px;padding:9px 15px;font-size:13px;font-weight:600;border:1px solid transparent;cursor:pointer;}
+  .btn-primary{background:var(--primary);color:#fff;box-shadow:0 4px 12px rgba(63,125,251,.22);}
+  .btn-ghost{background:#fff;border-color:var(--line);color:var(--text-2);}
+
+  /* 添加框 */
+  .addbox{background:#fff;border-radius:var(--radius);box-shadow:var(--shadow);padding:14px 16px;display:flex;align-items:center;gap:12px;margin-bottom:18px;}
+  .addbox .plus{width:28px;height:28px;border-radius:8px;background:var(--primary-soft);color:var(--primary);display:flex;align-items:center;justify-content:center;font-size:16px;flex:0 0 28px;}
+  .addbox input{flex:1;border:none;outline:none;font-size:14px;color:var(--text);background:transparent;}
+  .addbox input::placeholder{color:var(--text-3);}
+  .addbox .chip{font-size:12px;background:#f4f6fa;color:var(--text-2);border-radius:8px;padding:5px 10px;}
+
+  /* 筛选 */
+  .tabs{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap;}
+  .tab{font-size:13px;padding:7px 14px;border-radius:9px;color:var(--text-2);background:#fff;border:1px solid var(--line);cursor:pointer;}
+  .tab.active{background:var(--text);color:#fff;border-color:var(--text);font-weight:600;}
+
+  .board{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;align-items:start;}
+  .panel{background:#fff;border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden;}
+  .panel-head{display:flex;align-items:center;gap:8px;padding:15px 18px 12px;border-bottom:1px solid var(--line);}
+  .dot{width:8px;height:8px;border-radius:50%;}
+  .dot-blue{background:var(--primary);}.dot-green{background:var(--green);}
+  .panel-title{font-size:14px;font-weight:650;}
+  .panel-count{font-size:11.5px;background:#f1f3f7;color:var(--text-2);border-radius:20px;padding:1px 8px;}
+  .list{padding:6px 12px 12px;}
+
+  .row{display:flex;align-items:flex-start;gap:11px;padding:11px 8px;border-radius:10px;transition:background .15s;}
+  .row:hover{background:#f8fafc;}
+  .check{width:17px;height:17px;border:1.5px solid #cdd4df;border-radius:5px;flex:0 0 17px;margin-top:2px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;cursor:pointer;}
+  .check.done{background:var(--green);border-color:var(--green);}
+  .row-main{flex:1;min-width:0;}
+  .row-text{font-size:13.5px;}
+  .row-text.done{color:var(--text-3);text-decoration:line-through;}
+  .row-meta{display:flex;align-items:center;gap:8px;margin-top:5px;flex-wrap:wrap;}
+  .tag{font-size:11px;border-radius:20px;padding:1px 8px;font-weight:500;}
+  .tag-red{background:#fdecec;color:var(--red);}
+  .tag-amber{background:var(--amber-soft);color:var(--amber);}
+  .tag-blue{background:var(--primary-soft);color:var(--primary);}
+  .tag-gray{background:#f1f3f7;color:var(--text-2);}
+  .tag-green{background:var(--green-soft);color:var(--green);}
+  .row-time{font-size:11.5px;color:var(--text-3);display:inline-flex;align-items:center;gap:4px;}
+  .row-more{margin-left:auto;color:var(--text-3);font-size:15px;cursor:pointer;padding:0 2px;}
+
+  .empty-tip{font-size:12.5px;color:var(--text-3);text-align:center;padding:18px 0 8px;}
+
+  /* 下拉菜单 */
+  .dd-wrap{position:relative;display:inline-block;}
+  .dd-wrap .dd-menu{position:absolute;left:0;top:calc(100% + 6px);background:#fff;border:1px solid var(--line);border-radius:11px;box-shadow:0 12px 32px rgba(20,30,50,.13);padding:5px;min-width:150px;display:none;z-index:30;}
+  .dd-wrap:hover .dd-menu{display:block;}
+  .dd-menu a{display:block;font-size:12.5px;color:var(--text-2);padding:7px 10px;border-radius:8px;white-space:nowrap;}
+  .dd-menu a:hover{background:#f5f7fb;color:var(--primary);}
+  .more-wrap .dd-menu{left:auto;right:0;}
+  .row-more{text-decoration:none;}
+  /* 复选框用 a 实现 */
+  a.check{text-decoration:none;}
+  a.check:not(.done):hover{border-color:var(--green);background:#f2fbf7;}
+  /* 新建待办弹层 */
+  .modal-mask{position:fixed;inset:0;background:rgba(20,28,44,.34);display:none;align-items:center;justify-content:center;z-index:100;}
+  .modal-mask:target{display:flex;}
+  .modal{background:#fff;border-radius:16px;width:460px;max-width:calc(100% - 32px);box-shadow:0 24px 60px rgba(20,30,50,.24);padding:22px 24px;}
+  .modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;}
+  .modal-head h3{font-size:16px;font-weight:650;}
+  .modal-close{font-size:18px;color:var(--text-3);text-decoration:none;line-height:1;}
+  .field{margin-bottom:13px;}
+  .field label{display:block;font-size:12px;color:var(--text-3);margin-bottom:6px;}
+  .field input,.field select{width:100%;border:1px solid var(--line);border-radius:9px;padding:9px 12px;font-size:13.5px;outline:none;color:var(--text);background:#fff;font-family:inherit;}
+  .field input:focus,.field select:focus{border-color:var(--primary);}
+  .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:6px;}
+  @media (max-width:900px){.board{grid-template-columns:1fr;}.sidebar{display:none;}.main{padding:18px;}}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-logo">知</div><div><div class="brand-name">知记</div><div class="brand-sub">Personal Knowledge</div></div></div>
+    <nav class="nav">
+      <div class="nav-title">工作台</div>
+      <a class="nav-item" href="../知记 V1/首页 · 工作台总览.html" target="_top"><span class="ico">◈</span>首页</a>
+      <a class="nav-item active" href="../知记 V1/待办中心.html" target="_top"><span class="ico">☑</span>待办<span class="count">5</span></a>
+      <a class="nav-item" href="../知记 V1/笔记.html" target="_top"><span class="ico">✎</span>笔记<span class="count">12</span></a>
+      <div class="nav-title">知识库</div>
+      <a class="nav-item" href="../知记 V1/知识库 · 文档管理.html" target="_top"><span class="ico">▤</span>全部文档</a>
+      <a class="nav-item" href="../知记 V1/知识库 · 文档管理.html" target="_top"><span class="ico">☆</span>收藏</a>
+      <a class="nav-item" href="../知记 V1/首页 · 工作台总览.html" target="_top"><span class="ico">⇄</span>同步设置</a>
+    </nav>
+    <div class="sidebar-foot"><div class="avatar">张</div><div><div class="user-name">张先生</div><div class="user-meta">本地存储 · 已同步</div></div></div>
+  </aside>
+
+  <main class="main">
+    <div class="page-head">
+      <div>
+        <h1>待办</h1>
+        <p>专注当下，把该做的事一件件划掉。</p>
+      </div>
+      <div class="head-actions">
+        <span class="dd-wrap">
+          <a class="btn btn-ghost" href="#">筛选 ▾</a>
+          <div class="dd-menu">
+            <a href="../知记 V1/待办中心.html">全部待办</a>
+            <a href="../知记 V1/待办中心.html">仅看高优先级</a>
+            <a href="../知记 V1/待办中心.html">仅看已逾期</a>
+            <a href="../知记 V1/待办中心.html">仅看已完成</a>
+          </div>
+        </span>
+        <a class="btn btn-primary" href="#new-todo">＋ 新建待办</a>
+      </div>
+    </div>
+
+    <div class="addbox">
+      <div class="plus">＋</div>
+      <input type="text" placeholder="添加一项待办，回车即可保存…">
+      <span class="dd-wrap"><span class="chip">选择清单 ▾</span>
+        <div class="dd-menu"><a href="#">工作</a><a href="#">学习</a><a href="#">生活</a><a href="#">杂事</a><a href="#">＋ 新建清单</a></div></span>
+      <span class="dd-wrap"><span class="chip">设置时间</span>
+        <div class="dd-menu"><a href="#">今天 18:00</a><a href="#">明天 09:00</a><a href="#">本周五</a><a href="#">自定义…</a></div></span>
+    </div>
+
+    <div class="tabs">
+      <span class="tab active">全部</span>
+      <span class="tab">今天</span>
+      <span class="tab">本周</span>
+      <span class="tab">已逾期</span>
+      <span class="tab">已完成</span>
+    </div>
+
+    <div class="board">
+      <section class="panel">
+        <div class="panel-head">
+          <span class="dot dot-blue"></span>
+          <span class="panel-title">进行中</span>
+          <span class="panel-count">4</span>
+        </div>
+        <div class="list">
+          <div class="row">
+            <a class="check" href="#todo-done" data-check></a>
+            <div class="row-main">
+              <div class="row-text">完成权限模块接口文档初稿</div>
+              <div class="row-meta"><span class="tag tag-red">高优先级</span><span class="tag tag-gray">工作</span><span class="row-time">⏱ 今天 18:00</span></div>
+            </div>
+            <span class="dd-wrap more-wrap">
+              <a class="row-more" href="#">⋯</a>
+              <div class="dd-menu">
+                <a href="#">编辑</a>
+                <a href="#">设置截止时间</a>
+                <a href="#">移动到其他清单</a>
+                <a href="#">删除</a>
+              </div>
+            </span>
+          </div>
+          <div class="row">
+            <a class="check" href="#todo-done" data-check></a>
+            <div class="row-main">
+              <div class="row-text">复习《分布式系统》第 6 章</div>
+              <div class="row-meta"><span class="tag tag-amber">学习</span><span class="row-time">⏱ 今天 21:00</span></div>
+            </div>
+            <span class="dd-wrap more-wrap">
+              <a class="row-more" href="#">⋯</a>
+              <div class="dd-menu">
+                <a href="#">编辑</a>
+                <a href="#">设置截止时间</a>
+                <a href="#">移动到其他清单</a>
+                <a href="#">删除</a>
+              </div>
+            </span>
+          </div>
+          <div class="row">
+            <a class="check" href="#todo-done" data-check></a>
+            <div class="row-main">
+              <div class="row-text">预约下周三牙科复诊</div>
+              <div class="row-meta"><span class="tag tag-blue">生活</span><span class="row-time">⏱ 明天</span></div>
+            </div>
+            <span class="dd-wrap more-wrap">
+              <a class="row-more" href="#">⋯</a>
+              <div class="dd-menu">
+                <a href="#">编辑</a>
+                <a href="#">设置截止时间</a>
+                <a href="#">移动到其他清单</a>
+                <a href="#">删除</a>
+              </div>
+            </span>
+          </div>
+          <div class="row">
+            <a class="check" href="#todo-done" data-check></a>
+            <div class="row-main">
+              <div class="row-text">整理产品原型评审意见并同步给设计</div>
+              <div class="row-meta"><span class="tag tag-gray">工作</span><span class="row-time">⏱ 本周五</span></div>
+            </div>
+            <span class="dd-wrap more-wrap">
+              <a class="row-more" href="#">⋯</a>
+              <div class="dd-menu">
+                <a href="#">编辑</a>
+                <a href="#">设置截止时间</a>
+                <a href="#">移动到其他清单</a>
+                <a href="#">删除</a>
+              </div>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <span class="dot dot-green"></span>
+          <span class="panel-title">已完成</span>
+          <span class="panel-count">3</span>
+        </div>
+        <div class="list">
+          <div class="row">
+            <a class="check done" href="#todo-inprogress" data-check>✓</a>
+            <div class="row-main">
+              <div class="row-text done">整理上周项目周会纪要</div>
+              <div class="row-meta"><span class="tag tag-gray">工作</span><span class="row-time">今天 09:20</span></div>
+            </div>
+            <span class="dd-wrap more-wrap">
+              <a class="row-more" href="#">⋯</a>
+              <div class="dd-menu">
+                <a href="#">编辑</a>
+                <a href="#">设置截止时间</a>
+                <a href="#">移动到其他清单</a>
+                <a href="#">删除</a>
+              </div>
+            </span>
+          </div>
+          <div class="row">
+            <a class="check done" href="#todo-inprogress" data-check>✓</a>
+            <div class="row-main">
+              <div class="row-text done">回复客户关于私有化部署的咨询</div>
+              <div class="row-meta"><span class="tag tag-gray">工作</span><span class="row-time">今天 08:45</span></div>
+            </div>
+            <span class="dd-wrap more-wrap">
+              <a class="row-more" href="#">⋯</a>
+              <div class="dd-menu">
+                <a href="#">编辑</a>
+                <a href="#">设置截止时间</a>
+                <a href="#">移动到其他清单</a>
+                <a href="#">删除</a>
+              </div>
+            </span>
+          </div>
+          <div class="row">
+            <a class="check done" href="#todo-inprogress" data-check>✓</a>
+            <div class="row-main">
+              <div class="row-text done">清理下载目录与临时文件</div>
+              <div class="row-meta"><span class="tag tag-green">杂事</span><span class="row-time">昨天 22:10</span></div>
+            </div>
+            <span class="dd-wrap more-wrap">
+              <a class="row-more" href="#">⋯</a>
+              <div class="dd-menu">
+                <a href="#">编辑</a>
+                <a href="#">设置截止时间</a>
+                <a href="#">移动到其他清单</a>
+                <a href="#">删除</a>
+              </div>
+            </span>
+          </div>
+          <div class="empty-tip">再坚持一下，今天的进度不错 ✨</div>
+        </div>
+      </section>
+    </div>
+
+  <!-- 新建待办弹层 -->
+  <div class="modal-mask" id="new-todo">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>新建待办</h3>
+        <a class="modal-close" href="#">✕</a>
+      </div>
+      <div class="field">
+        <label>待办内容</label>
+        <input type="text" placeholder="例如：完成权限模块接口文档初稿">
+      </div>
+      <div class="field">
+        <label>所属清单</label>
+        <select><option>工作</option><option>学习</option><option>生活</option><option>杂事</option></select>
+      </div>
+      <div class="field">
+        <label>优先级</label>
+        <select><option>普通</option><option>高优先级</option></select>
+      </div>
+      <div class="field">
+        <label>截止时间</label>
+        <input type="text" placeholder="今天 18:00" value="今天 18:00">
+      </div>
+      <div class="modal-actions">
+        <a class="btn btn-ghost" href="#">取消</a>
+        <a class="btn btn-primary" href="#">保存待办</a>
+      </div>
+    </div>
+  </div>
+  </main>
+</div>
+</body>
+</html>

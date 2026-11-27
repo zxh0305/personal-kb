@@ -1,0 +1,7 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+minimumReleaseAgeExclude:
+  - lucide-react@1.82.0
+
+# 只安装以下工作区包（apps/prototype-reference 是纯静态对照页，不是包）

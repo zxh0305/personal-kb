@@ -1,0 +1,324 @@
+@import 'tailwindcss';
+
+/*
+ * 设计令牌：从原型 CSS 变量收敛而来。
+ * 原型各页有细微色差（主色出现 #4a7dff / #3f7dfb 两套），这里统一为主色 #3f7dfb。
+ */
+@theme {
+  --color-bg: #f7f8fa;
+  --color-card: #ffffff;
+
+  --color-ink: #1c2230;
+  --color-ink-2: #5f6b7d;
+  --color-ink-3: #9aa4b2;
+  --color-line: #eceef2;
+  --color-line-2: #f0f3f9;
+
+  --color-brand: #3f7dfb;
+  --color-brand-2: #4b8bff;
+  --color-brand-soft: #eaf1ff;
+  --color-brand-ring: rgb(63 125 251 / 0.18);
+
+  --color-ok: #12a37b;
+  --color-ok-soft: #e7f7f1;
+  --color-warn: #e0a020;
+  --color-warn-soft: #fdf5e4;
+  --color-plum: #7a63e8;
+  --color-plum-soft: #f0edfd;
+  --color-danger: #d9534f;
+  --color-danger-soft: #fdecec;
+
+  --radius-card: 14px;
+  --radius-ctl: 10px;
+
+  --shadow-card: 0 1px 2px rgb(20 30 50 / 0.04), 0 8px 24px rgb(20 30 50 / 0.05);
+  --shadow-pop: 0 12px 32px rgb(20 30 50 / 0.13);
+  --shadow-hover: 0 2px 4px rgb(20 30 50 / 0.05), 0 14px 30px rgb(20 30 50 / 0.09);
+
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button {
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+
+  /* 原型里数字用的是 650 字重，Inter/系统字体没有该档位时回落到 600 */
+  .font-numeric {
+    font-variant-numeric: tabular-nums;
+    font-weight: 650;
+  }
+}
+
+@layer components {
+  .card {
+    background: var(--color-card);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: var(--radius-ctl);
+    padding: 9px 15px;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition:
+      background 0.15s,
+      border-color 0.15s,
+      color 0.15s,
+      box-shadow 0.15s;
+    border: 1px solid transparent;
+  }
+  .btn-primary {
+    background: var(--color-brand);
+    color: #fff;
+    box-shadow: 0 4px 12px rgb(63 125 251 / 0.22);
+  }
+  .btn-primary:hover {
+    background: #2f6cf0;
+  }
+  .btn-ghost {
+    background: #fff;
+    border-color: var(--color-line);
+    color: var(--color-ink-2);
+  }
+  .btn-ghost:hover {
+    border-color: #c9d4e6;
+    color: var(--color-brand);
+  }
+  .btn-danger {
+    background: #fff;
+    border-color: #f3d3d2;
+    color: var(--color-danger);
+  }
+  .btn-danger:hover {
+    background: var(--color-danger-soft);
+  }
+  .btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+
+  .field-label {
+    display: block;
+    font-size: 12px;
+    color: var(--color-ink-3);
+    margin-bottom: 6px;
+  }
+
+  .input {
+    width: 100%;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-ctl);
+    padding: 9px 12px;
+    font-size: 13.5px;
+    color: var(--color-ink);
+    background: #fff;
+    outline: none;
+    transition:
+      border-color 0.15s,
+      box-shadow 0.15s;
+  }
+  .input:focus {
+    border-color: var(--color-brand);
+    box-shadow: 0 0 0 3px var(--color-brand-ring);
+  }
+  .input::placeholder {
+    color: var(--color-ink-3);
+  }
+
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 20px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.6;
+    white-space: nowrap;
+  }
+
+  .card-title {
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: 0.2px;
+  }
+
+  .link-more {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--color-brand);
+  }
+  .link-more:hover {
+    color: #2f6cf0;
+  }
+}
+
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: #d7dde8 transparent;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* 卡片入场：轻量、只跑一次 */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.rise-in {
+  animation: rise-in 0.22s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise-in {
+    animation: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Markdown 正文样式（笔记预览 / 文档阅读） */
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5 {
+  font-weight: 650;
+  margin: 1.2em 0 0.5em;
+  line-height: 1.45;
+}
+.md-body h2 {
+  font-size: 1.35em;
+}
+.md-body h3 {
+  font-size: 1.15em;
+}
+.md-body h4,
+.md-body h5 {
+  font-size: 1em;
+}
+.md-body p {
+  margin: 0.6em 0;
+}
+.md-body ul,
+.md-body ol {
+  margin: 0.6em 0;
+  padding-left: 1.4em;
+}
+.md-body ul {
+  list-style: disc;
+}
+.md-body ol {
+  list-style: decimal;
+}
+.md-body li {
+  margin: 0.25em 0;
+}
+.md-body blockquote {
+  border-left: 3px solid #dbe4f5;
+  background: #f8fafd;
+  padding: 0.4em 0.9em;
+  color: var(--color-ink-2);
+  border-radius: 0 8px 8px 0;
+  margin: 0.8em 0;
+}
+.md-body code {
+  background: #f1f4f9;
+  border-radius: 5px;
+  padding: 0.15em 0.4em;
+  font-size: 0.9em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.md-body pre {
+  background: #f6f8fc;
+  border: 1px solid #edf0f5;
+  border-radius: 10px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 0.8em 0;
+}
+.md-body pre code {
+  background: none;
+  padding: 0;
+}
+.md-body a {
+  color: var(--color-brand);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md-body strong {
+  font-weight: 650;
+}
+.md-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.8em 0;
+  font-size: 0.95em;
+}
+.md-body th,
+.md-body td {
+  border: 1px solid var(--color-line);
+  padding: 7px 11px;
+  text-align: left;
+}
+.md-body th {
+  background: #fafbfd;
+  font-weight: 600;
+}
+.md-body hr {
+  border: none;
+  border-top: 1px solid var(--color-line);
+  margin: 1.2em 0;
+}
+.md-body img {
+  max-width: 100%;
+  border-radius: 8px;
+}
+
+/* 文内搜索命中 */
+.md-body mark.zj-hl {
+  background: #fff1b8;
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+  box-shadow: inset 0 -1px 0 #f0d47a;
+}

@@ -1,0 +1,182 @@
+/**
+ * API 集成测试：使用内存数据库，覆盖待办 / 笔记 / 知识库的核心规则与边界。
+ * 运行：pnpm test
+ */
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { openDb } from '../src/db/index.ts'
+import { seedIfEmpty } from '../src/db/seed.ts'
+import { buildApp } from '../src/app.ts'
+
+let dir: string
+let handle: Awaited<ReturnType<typeof openDb>>
+let app: ReturnType<typeof buildApp>
+
+async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+  const res = await app.fetch(
+    new Request(`http://127.0.0.1${path}`, {
+      method,
+      headers: body === undefined ? headers : { 'content-type': 'application/json', ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+  )
+  const json = (await res.json().catch(() => null)) as { ok: boolean; data?: unknown; error?: { code: string; message: string } } | null
+  return { status: res.status, json }
+}
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'zhiji-test-'))
+  handle = await openDb({ dbPath: join(dir, 'kb.db'), docsDir: join(dir, 'docs') })
+  await seedIfEmpty(handle.db)
+  app = buildApp({ db: handle.db, docsDir: join(dir, 'docs'), dataDir: dir })
+})
+
+after(() => {
+  handle.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('健康检查与首页聚合', async () => {
+  const health = await call('GET', '/api/health')
+  assert.equal(health.status, 200)
+  assert.equal((health.json!.data as { ok: boolean }).ok, true)
+
+  const ov = await call('GET', '/api/overview')
+  const d = ov.json!.data as Record<string, unknown>
+  assert.ok((d.greeting as string).length > 0)
+  assert.equal(typeof (d.counts as { documents: number }).documents, 'number')
+})
+
+test('待办视图把逾期项算进“今天”，已完成单独成组', async () => {
+  const today = await call('GET', '/api/todos?view=today')
+  const titles = (today.json!.data as { title: string }[]).map((t) => t.title)
+  assert.ok(titles.includes('周五前交季度复盘提纲'), '逾期项应出现在今天视图')
+
+  const open = await call('GET', '/api/todos?view=open')
+  assert.ok((open.json!.data as { done: boolean }[]).every((t) => !t.done), 'open 视图不应包含已完成')
+
+  const done = await call('GET', '/api/todos?view=done')
+  assert.ok((done.json!.data as { done: boolean }[]).every((t) => t.done))
+})
+
+test('待办：创建 → 完成 → 重新打开 → 删除', async () => {
+  const lists = (await call('GET', '/api/todos/lists')).json!.data as { id: string; name: string }[]
+  const created = await call('POST', '/api/todos', { title: '  测试待办  ', listId: lists[0].id, priority: 'high' })
+  assert.equal(created.status, 201)
+  const todo = created.json!.data as { id: string; title: string }
+  assert.equal(todo.title, '测试待办', '标题应去除首尾空格')
+
+  const doneTodo = (await call('PATCH', `/api/todos/${todo.id}`, { done: true })).json!.data as { done: boolean; completedAt: number }
+  assert.equal(doneTodo.done, true)
+  assert.ok(doneTodo.completedAt > 0)
+
+  const reopened = (await call('PATCH', `/api/todos/${todo.id}`, { done: false })).json!.data as { completedAt: number | null }
+  assert.equal(reopened.completedAt, null, '重新打开应清空完成时间')
+
+  await call('DELETE', `/api/todos/${todo.id}`)
+  assert.equal((await call('GET', `/api/todos/${todo.id}`)).status, 404)
+})
+
+test('待办校验：空标题与不存在的清单', async () => {
+  const lists = (await call('GET', '/api/todos/lists')).json!.data as { id: string }[]
+  const empty = await call('POST', '/api/todos', { title: '', listId: lists[0].id })
+  assert.equal(empty.status, 400)
+  assert.equal(empty.json!.error!.code, 'VALIDATION')
+
+  const missing = await call('POST', '/api/todos', { title: 'x', listId: 'not-exist' })
+  assert.equal(missing.status, 404)
+})
+
+test('删除清单：有未完成任务时必须指定迁移目标', async () => {
+  const work = (await call('GET', '/api/todos/lists')).json!.data as { id: string; name: string }[]
+  const tmp = (await call('POST', '/api/todos/lists', { name: '临时清单' })).json!.data as { id: string }
+  const t = (await call('POST', '/api/todos', { title: '临时任务', listId: tmp.id })).json!.data as { id: string }
+
+  const conflict = await call('DELETE', `/api/todos/lists/${tmp.id}`)
+  assert.equal(conflict.status, 409)
+
+  const target = work.find((l) => l.name === '工作')!
+  const moved = await call('DELETE', `/api/todos/lists/${tmp.id}?moveTo=${target.id}`)
+  assert.equal(moved.status, 200)
+  const after = (await call('GET', `/api/todos/${t.id}`)).json!.data as { listId: string }
+  assert.equal(after.listId, target.id, '任务应迁移到目标清单')
+})
+
+test('笔记：创建、正文搜索、分类筛选、批量移动', async () => {
+  const folders = (await call('GET', '/api/notes/folders')).json!.data as { id: string; name: string }[]
+  const note = (await call('POST', '/api/notes', { title: '测试笔记', content: '正文里有 unique_keyword', category: '会议', folderId: folders[0].id })).json!.data as { id: string }
+  assert.ok(note.id)
+
+  const byContent = (await call('GET', '/api/notes?q=unique_keyword')).json!.data as { items: { id: string }[] }
+  assert.ok(byContent.items.some((n) => n.id === note.id), '应能按正文搜索')
+
+  const byCat = (await call('GET', '/api/notes?category=%E4%BC%9A%E8%AE%AE')).json!.data as { items: { category: string }[] }
+  assert.ok(byCat.items.every((n) => n.category === '会议'))
+
+  const moved = await call('POST', '/api/notes/move', { ids: [note.id], folderId: null })
+  assert.equal((moved.json!.data as { moved: number }).moved, 1)
+  const after = (await call('GET', `/api/notes/${note.id}`)).json!.data as { folderId: string | null }
+  assert.equal(after.folderId, null)
+})
+
+test('文件夹：不能把文件夹挂到自己下面', async () => {
+  const folders = (await call('GET', '/api/notes/folders')).json!.data as { id: string }[]
+  const res = await call('PATCH', `/api/notes/folders/${folders[0].id}`, { parentId: folders[0].id })
+  assert.equal(res.status, 409)
+})
+
+test('知识库：上传 → 文本读取 → 重命名 → 删除', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
+  const form = new FormData()
+  form.append('file', new File(['# 上传测试\n\n内容'], '上传测试.md', { type: 'text/markdown' }))
+  form.append('categoryId', cats[0].id)
+  const res = await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))
+  assert.equal(res.status, 201)
+  const doc = (await res.json()).data as { id: string; name: string; sizeBytes: number }
+  assert.equal(doc.name, '上传测试', '文件名应去掉扩展名')
+
+  const text = await call('GET', `/api/library/public/${doc.id}/text`)
+  assert.ok((text.json!.data as { content: string }).content.includes('上传测试'))
+
+  const renamed = (await call('PATCH', `/api/library/${doc.id}`, { name: '改名后' })).json!.data as { name: string }
+  assert.equal(renamed.name, '改名后')
+
+  await call('DELETE', `/api/library/${doc.id}`)
+  assert.equal((await call('GET', `/api/library/${doc.id}`)).status, 404)
+})
+
+test('知识库：拒绝不支持的类型，示例数据预览给出明确提示', async () => {
+  const form = new FormData()
+  form.append('file', new File(['x'], 'evil.exe', { type: 'application/octet-stream' }))
+  const res = await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))
+  assert.equal(res.status, 415)
+
+  const docs = (await call('GET', '/api/library?q=V2.3')).json!.data as { items: { id: string }[] }
+  const file = await call('GET', `/api/library/public/${docs.items[0].id}/file`)
+  assert.equal(file.status, 404)
+  assert.match(file.json!.error!.message, /示例数据/)
+})
+
+test('知识库：分类最多两级', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string; children: { id: string }[] }[]
+  const child = cats.find((c) => c.children.length)!.children[0]
+  const res = await call('POST', '/api/library/categories', { name: '三级', parentId: child.id })
+  assert.equal(res.status, 409)
+})
+
+test('安全：拒绝跨站来源的写请求', async () => {
+  const res = await call('POST', '/api/todos/lists', { name: 'evil' }, { origin: 'https://evil.example.com' })
+  assert.equal(res.status, 403)
+  const ok = await call('POST', '/api/todos/lists', { name: '本机来源' }, { origin: 'http://127.0.0.1:5173' })
+  assert.equal(ok.status, 201)
+})
+
+test('设置：昵称会反映到首页问候', async () => {
+  await call('PATCH', '/api/settings', { nickname: '测试用户' })
+  const ov = (await call('GET', '/api/overview')).json!.data as { greeting: string }
+  assert.ok(ov.greeting.includes('测试用户'))
+  await call('PATCH', '/api/settings', { nickname: '张先生' })
+})

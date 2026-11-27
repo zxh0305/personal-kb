@@ -1,0 +1,398 @@
+import { Hono } from 'hono'
+import {
+  ALLOWED_DOC_EXT,
+  DocCategoryInput,
+  DocCategoryPatch,
+  DocListQuery,
+  DocUpdateInput,
+  MAX_UPLOAD_BYTES,
+  newId,
+  type DocCategoryDto,
+  type DocCategoryWithCount,
+  type DocExt,
+  type DocumentDto,
+} from '@zhiji/shared'
+import type { Client } from '@libsql/client'
+import { createReadStream, statSync } from 'node:fs'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { extname, join } from 'node:path'
+import { Readable } from 'node:stream'
+import { ApiError, conflict, notFound, ok } from '../lib/errors.ts'
+import { parse } from '../lib/validate.ts'
+import { ensureDefaultCategory, liftChildren } from '../lib/repo.ts'
+
+const DOC_SELECT = `
+  SELECT d.*, c.name AS cat_name, p.name AS parent_name
+  FROM documents d
+  JOIN doc_categories c ON c.id = d.category_id
+  LEFT JOIN doc_categories p ON p.id = c.parent_id
+  WHERE d.deleted_at IS NULL`
+
+function toDoc(row: Record<string, unknown>): DocumentDto {
+  const parent = row.parent_name == null ? null : String(row.parent_name)
+  const cat = String(row.cat_name)
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    categoryId: String(row.category_id),
+    categoryPath: parent ? `${parent} / ${cat}` : cat,
+    ext: String(row.ext) as DocExt,
+    mime: String(row.mime),
+    sizeBytes: Number(row.size_bytes),
+    pageCount: row.page_count == null ? null : Number(row.page_count),
+    starred: Number(row.starred) === 1,
+    lastViewedAt: row.last_viewed_at == null ? null : Number(row.last_viewed_at),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  }
+}
+
+function toCategory(row: Record<string, unknown>): DocCategoryDto {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    parentId: row.parent_id == null ? null : String(row.parent_id),
+    icon: String(row.icon),
+    sortOrder: Number(row.sort_order),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  }
+}
+
+const MIME: Record<DocExt, string> = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  md: 'text/markdown; charset=utf-8',
+  txt: 'text/plain; charset=utf-8',
+}
+
+/** 读取 PDF 首页对象里的 /Type /Pages 计数（粗略但无需第三方库） */
+export function countPdfPages(buf: Buffer): number | null {
+  const text = buf.toString('latin1')
+  const matches = [...text.matchAll(/\/Type\s*\/Page[^s]/g)]
+  if (matches.length) return matches.length
+  const count = text.match(/\/Count\s+(\d+)/)
+  return count ? Number(count[1]) : null
+}
+
+export function docRoutes(db: Client, docsDir: string) {
+  const app = new Hono()
+
+  /* ---------- 分类 ---------- */
+
+  app.get('/categories', async (c) => {
+    const rows = (
+      await db.execute('SELECT * FROM doc_categories WHERE deleted_at IS NULL ORDER BY sort_order, created_at')
+    ).rows.map(toCategory)
+    const counts = await db.execute(
+      'SELECT category_id, COUNT(*) AS n FROM documents WHERE deleted_at IS NULL GROUP BY category_id',
+    )
+    const countMap = new Map(counts.rows.map((r) => [String(r.category_id), Number(r.n)]))
+
+    const tops: DocCategoryWithCount[] = rows
+      .filter((r) => !r.parentId)
+      .map((r) => {
+        const children = rows
+          .filter((x) => x.parentId === r.id)
+          .map((x) => ({ ...x, count: countMap.get(x.id) ?? 0, children: [] }))
+        const count = (countMap.get(r.id) ?? 0) + children.reduce((s, x) => s + x.count, 0)
+        return { ...r, count, children }
+      })
+    return ok(c, tops)
+  })
+
+  app.post('/categories', async (c) => {
+    const input = parse(DocCategoryInput, await c.req.json().catch(() => ({})))
+    if (input.parentId) {
+      const parent = await db.execute(
+        'SELECT parent_id FROM doc_categories WHERE id = ? AND deleted_at IS NULL',
+        [input.parentId],
+      )
+      if (!parent.rows.length) throw notFound('上级分类')
+      if (parent.rows[0].parent_id) throw conflict('最多支持两级分类')
+    }
+    const now = Date.now()
+    const id = newId('dc')
+    const max = await db.execute('SELECT COALESCE(MAX(sort_order), -1) AS m FROM doc_categories')
+    await db.execute(
+      'INSERT INTO doc_categories(id, name, parent_id, icon, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [id, input.name, input.parentId, input.icon, input.sortOrder ?? Number(max.rows[0].m) + 1, now, now],
+    )
+    const r = await db.execute('SELECT * FROM doc_categories WHERE id = ?', [id])
+    return ok(c, toCategory(r.rows[0]), 201)
+  })
+
+  app.patch('/categories/:id', async (c) => {
+    const id = c.req.param('id')
+    const input = parse(DocCategoryPatch, await c.req.json().catch(() => ({})))
+    const cur = await db.execute('SELECT * FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!cur.rows.length) throw notFound('分类')
+    if (input.parentId) {
+      if (input.parentId === id) throw conflict('不能把分类移动到自身下面')
+      const parent = await db.execute(
+        'SELECT parent_id FROM doc_categories WHERE id = ? AND deleted_at IS NULL',
+        [input.parentId],
+      )
+      if (!parent.rows.length) throw notFound('目标分类')
+      if (String(parent.rows[0].parent_id ?? '') === id) throw conflict('不能移动到自己的子分类下')
+    }
+    const sets: string[] = []
+    const args: unknown[] = []
+    if (input.name !== undefined) (sets.push('name = ?'), args.push(input.name))
+    if (input.icon !== undefined) (sets.push('icon = ?'), args.push(input.icon))
+    if (input.parentId !== undefined) (sets.push('parent_id = ?'), args.push(input.parentId))
+    if (input.sortOrder !== undefined) (sets.push('sort_order = ?'), args.push(input.sortOrder))
+    sets.push('updated_at = ?')
+    args.push(Date.now(), id)
+    await db.execute(`UPDATE doc_categories SET ${sets.join(', ')} WHERE id = ?`, args)
+    const r = await db.execute('SELECT * FROM doc_categories WHERE id = ?', [id])
+    return ok(c, toCategory(r.rows[0]))
+  })
+
+  /** 删除分类：子分类上移为顶级；该分类下的文档移动到默认分类（避免文档丢失） */
+  app.delete('/categories/:id', async (c) => {
+    const id = c.req.param('id')
+    const cur = await db.execute('SELECT id FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!cur.rows.length) throw notFound('分类')
+    const fallback = await ensureDefaultCategoryExcluding(db, id)
+    const now = Date.now()
+    await liftChildren(db, 'doc_categories', id)
+    await db.execute('UPDATE documents SET category_id = ?, updated_at = ? WHERE category_id = ? AND deleted_at IS NULL', [
+      fallback,
+      now,
+      id,
+    ])
+    await db.execute('UPDATE doc_categories SET deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id])
+    return ok(c, { deleted: true, movedTo: fallback })
+  })
+
+  /* ---------- 存储 ---------- */
+
+  app.get('/storage', async (c) => {
+    const r = await db.execute(
+      'SELECT COUNT(*) AS n, COALESCE(SUM(size_bytes), 0) AS used FROM documents WHERE deleted_at IS NULL',
+    )
+    const quotaGb = Number(
+      (await db.execute("SELECT value FROM app_settings WHERE key = 'storageQuotaGb'")).rows[0]?.value ?? 10,
+    )
+    return ok(c, {
+      docCount: Number(r.rows[0].n),
+      usedBytes: Number(r.rows[0].used),
+      quotaBytes: quotaGb * 1024 ** 3,
+    })
+  })
+
+  /* ---------- 文档 ---------- */
+
+  app.get('/', async (c) => {
+    const q = parse(DocListQuery, c.req.query())
+    const where: string[] = []
+    const args: unknown[] = []
+    if (q.q) {
+      where.push(' AND d.name LIKE ?')
+      args.push(`%${q.q}%`)
+    }
+    if (q.starred) where.push(' AND d.starred = 1')
+    if (q.categoryId === 'none') {
+      where.push(' AND 0')
+    } else if (q.categoryId) {
+      where.push(
+        ' AND (d.category_id = ? OR d.category_id IN (SELECT id FROM doc_categories WHERE parent_id = ? AND deleted_at IS NULL))',
+      )
+      args.push(q.categoryId, q.categoryId)
+    }
+    const orderBy = {
+      modified: 'd.updated_at DESC',
+      created: 'd.created_at DESC',
+      name: 'd.name COLLATE NOCASE ASC',
+      size: 'd.size_bytes DESC',
+    }[q.sort]
+
+    const total = await db.execute(
+      `SELECT COUNT(*) AS n FROM documents d WHERE d.deleted_at IS NULL${where.join('')}`,
+      args,
+    )
+    const rows = await db.execute(`${DOC_SELECT}${where.join('')} ORDER BY ${orderBy} LIMIT ? OFFSET ?`, [
+      ...args,
+      q.limit,
+      q.offset,
+    ])
+    return ok(c, { items: rows.rows.map(toDoc), total: Number(total.rows[0].n) })
+  })
+
+  app.get('/:id', async (c) => {
+    const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [c.req.param('id')])
+    if (!r.rows.length) throw notFound('文档')
+    return ok(c, toDoc(r.rows[0]))
+  })
+
+  /** 阅读页打开时记录“最近查看” */
+  app.post('/:id/view', async (c) => {
+    const id = c.req.param('id')
+    const now = Date.now()
+    const r = await db.execute(
+      'UPDATE documents SET last_viewed_at = ? WHERE id = ? AND deleted_at IS NULL',
+      [now, id],
+    )
+    if (r.rowsAffected === 0) throw notFound('文档')
+    return ok(c, { viewedAt: now })
+  })
+
+  app.post('/upload', async (c) => {
+    const form = await c.req.parseBody()
+    const file = form['file']
+    const rawCategory = form['categoryId']
+    if (!(file instanceof File)) throw new ApiError(400, 'VALIDATION', '请选择要上传的文件')
+
+    const ext = extname(file.name).slice(1).toLowerCase()
+    if (!(ALLOWED_DOC_EXT as readonly string[]).includes(ext)) {
+      throw new ApiError(415, 'UNSUPPORTED_TYPE', `不支持的文件类型 .${ext || '?'}，支持 PDF / Word / PPT / Markdown / TXT`)
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      throw new ApiError(413, 'FILE_TOO_LARGE', `文件超过 50MB 上限（当前 ${(file.size / 1024 / 1024).toFixed(1)}MB）`)
+    }
+    if (file.size === 0) throw new ApiError(400, 'VALIDATION', '文件内容为空')
+
+    const categoryId =
+      typeof rawCategory === 'string' && rawCategory ? rawCategory : await ensureDefaultCategory(db)
+    const cat = await db.execute('SELECT id FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [
+      categoryId,
+    ])
+    if (!cat.rows.length) throw notFound('目标分类')
+
+    const bytes = Buffer.from(await file.arrayBuffer())
+    const extTyped = ext as DocExt
+    const id = newId('doc')
+    const storageKey = `${id}.${extTyped}`
+    await writeFile(join(docsDir, storageKey), bytes)
+
+    const pageCount = extTyped === 'pdf' ? countPdfPages(bytes) : null
+    const now = Date.now()
+    const baseName = file.name.replace(/\.[^.]+$/, '') || file.name
+    await db.execute(
+      `INSERT INTO documents(id, name, category_id, ext, mime, size_bytes, storage_key, page_count,
+                             starred, last_viewed_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+      [id, baseName, categoryId, extTyped, MIME[extTyped], bytes.length, storageKey, pageCount, now, now],
+    )
+    const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
+    return ok(c, toDoc(r.rows[0]), 201)
+  })
+
+  app.patch('/:id', async (c) => {
+    const id = c.req.param('id')
+    const input = parse(DocUpdateInput, await c.req.json().catch(() => ({})))
+    const cur = await db.execute('SELECT id FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!cur.rows.length) throw notFound('文档')
+    if (input.categoryId) {
+      const cat = await db.execute('SELECT id FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [
+        input.categoryId,
+      ])
+      if (!cat.rows.length) throw notFound('目标分类')
+    }
+    const sets: string[] = []
+    const args: unknown[] = []
+    if (input.name !== undefined) (sets.push('name = ?'), args.push(input.name))
+    if (input.categoryId !== undefined) (sets.push('category_id = ?'), args.push(input.categoryId))
+    if (input.starred !== undefined) (sets.push('starred = ?'), args.push(input.starred ? 1 : 0))
+    sets.push('updated_at = ?')
+    args.push(Date.now(), id)
+    await db.execute(`UPDATE documents SET ${sets.join(', ')} WHERE id = ?`, args)
+    const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
+    return ok(c, toDoc(r.rows[0]))
+  })
+
+  /** 原始文件：inline 供预览，?download=1 时以附件下载 */
+  app.get('/public/:id/file', async (c) => {
+    const r = await db.execute(
+      'SELECT name, ext, mime, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL',
+      [c.req.param('id')],
+    )
+    if (!r.rows.length) throw notFound('文档')
+    const row = r.rows[0]
+    const full = join(docsDir, String(row.storage_key))
+    if (!row.storage_key) {
+      throw new ApiError(404, 'NOT_FOUND', '这是示例数据，未附带文件本体；上传真实文件后即可预览')
+    }
+    let size: number
+    try {
+      size = statSync(full).size
+    } catch {
+      throw new ApiError(404, 'NOT_FOUND', '文件本体不存在，可能已被移动或删除')
+    }
+    const ext = String(row.ext)
+    const name = `${row.name}.${ext}`
+    const disposition =
+      c.req.query('download') === '1'
+        ? `attachment; filename*=UTF-8''${encodeURIComponent(name)}`
+        : `inline; filename*=UTF-8''${encodeURIComponent(name)}`
+
+    const body = Readable.toWeb(createReadStream(full)) as unknown as ReadableStream
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'content-type': String(row.mime),
+        'content-length': String(size),
+        'content-disposition': disposition,
+        'cache-control': 'private, max-age=0, must-revalidate',
+        'x-content-type-options': 'nosniff',
+      },
+    })
+  })
+
+  /** 文本类文档（md / txt）直接以文本返回，供前端渲染 */
+  app.get('/public/:id/text', async (c) => {
+    const r = await db.execute(
+      'SELECT ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL',
+      [c.req.param('id')],
+    )
+    if (!r.rows.length) throw notFound('文档')
+    const row = r.rows[0]
+    if (!['md', 'txt'].includes(String(row.ext))) {
+      throw new ApiError(415, 'UNSUPPORTED_TYPE', '仅 Markdown / TXT 支持文本接口')
+    }
+    if (!row.storage_key) {
+      throw new ApiError(404, 'NOT_FOUND', '这是示例数据，未附带文件本体；上传真实文件后即可预览')
+    }
+    try {
+      const content = await readFile(join(docsDir, String(row.storage_key)), 'utf8')
+      return ok(c, { content })
+    } catch {
+      throw new ApiError(404, 'NOT_FOUND', '文件本体不存在，可能已被移动或删除')
+    }
+  })
+
+  app.delete('/:id', async (c) => {
+    const id = c.req.param('id')
+    const r = await db.execute('SELECT storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!r.rows.length) throw notFound('文档')
+    const storageKey = String(r.rows[0].storage_key)
+    const now = Date.now()
+    await db.execute('UPDATE documents SET deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id])
+    // 只删除上传目录内的文件；演示数据的 storage_key 为 seed/... 不会被误删
+    if (storageKey && !storageKey.includes('/') && !storageKey.includes('..')) {
+      await unlink(join(docsDir, storageKey)).catch(() => {})
+    }
+    return ok(c, { deleted: true })
+  })
+
+  return app
+}
+
+async function ensureDefaultCategoryExcluding(db: Client, excludeId: string): Promise<string> {
+  const r = await db.execute(
+    'SELECT id FROM doc_categories WHERE deleted_at IS NULL AND id <> ? ORDER BY sort_order LIMIT 1',
+    [excludeId],
+  )
+  if (r.rows.length) return String(r.rows[0].id)
+  const id = newId('dc')
+  const now = Date.now()
+  await db.execute(
+    'INSERT INTO doc_categories(id, name, parent_id, icon, sort_order, created_at, updated_at) VALUES (?, ?, NULL, ?, 0, ?, ?)',
+    [id, '个人归档', '▣', now, now],
+  )
+  return id
+}

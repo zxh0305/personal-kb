@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>知记 · 笔记</title>
+<style>
+  :root{
+    --bg:#f7f8fa;--card:#fff;--text:#1c2230;--text-2:#5f6b7d;--text-3:#9aa4b2;--line:#eceef2;
+    --primary:#3f7dfb;--primary-soft:#eaf1ff;--green:#12a37b;--green-soft:#e7f7f1;
+    --amber:#e0a020;--amber-soft:#fdf5e4;--purple:#7a63e8;--purple-soft:#f0edfd;
+    --radius:14px;--shadow:0 1px 2px rgba(20,30,50,.04),0 8px 24px rgba(20,30,50,.05);
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+  a{text-decoration:none;color:inherit;}
+  .layout{display:flex;min-height:100vh;}
+  .sidebar{width:232px;flex:0 0 232px;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:20px 14px;position:sticky;top:0;height:100vh;}
+  .brand{display:flex;align-items:center;gap:10px;padding:4px 8px 20px;}
+  .brand-logo{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,#4b8bff,#6f63f5);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;}
+  .brand-name{font-size:15px;font-weight:600;}.brand-sub{font-size:11px;color:var(--text-3);}
+  .nav{display:flex;flex-direction:column;gap:2px;}
+  .nav-title{font-size:11px;color:var(--text-3);padding:14px 10px 6px;letter-spacing:.5px;}
+  .nav-item{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:9px;color:var(--text-2);font-size:13.5px;}
+  .nav-item:hover{background:#f4f6fa;color:var(--text);}
+  .nav-item.active{background:var(--primary-soft);color:var(--primary);font-weight:600;}
+  .nav-item .ico{width:16px;text-align:center;font-size:14px;}
+  .nav-item .count{margin-left:auto;font-size:11px;background:#f0f2f6;color:var(--text-2);border-radius:20px;padding:1px 7px;}
+  .nav-item.active .count{background:#d9e5ff;color:var(--primary);}
+  .sidebar-foot{margin-top:auto;border-top:1px solid var(--line);padding-top:14px;display:flex;align-items:center;gap:10px;padding-left:6px;}
+  .avatar{width:30px;height:30px;border-radius:50%;background:#e8ecf3;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--text-2);font-weight:600;}
+  .user-name{font-size:12.5px;font-weight:600;}.user-meta{font-size:11px;color:var(--text-3);}
+
+  .main{flex:1;min-width:0;padding:26px 34px 48px;}
+  .page-head{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:20px;gap:16px;}
+  .page-head h1{font-size:21px;font-weight:650;}
+  .page-head p{font-size:13px;color:var(--text-3);margin-top:3px;}
+  .btn{display:inline-flex;align-items:center;gap:6px;border-radius:10px;padding:9px 15px;font-size:13px;font-weight:600;border:1px solid transparent;cursor:pointer;}
+  .btn-primary{background:var(--primary);color:#fff;box-shadow:0 4px 12px rgba(63,125,251,.22);}
+  .btn-ghost{background:#fff;border-color:var(--line);color:var(--text-2);}
+
+  .toolbar{display:flex;align-items:center;gap:10px;margin-bottom:18px;flex-wrap:wrap;}
+  .search{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 12px;width:260px;color:var(--text-3);font-size:13px;}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto;}
+  .chip{font-size:12.5px;padding:7px 13px;border-radius:9px;background:#fff;border:1px solid var(--line);color:var(--text-2);cursor:pointer;}
+  .chip.active{background:var(--text);color:#fff;border-color:var(--text);font-weight:600;}
+
+  .masonry{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;align-items:start;}
+  .note-card{background:#fff;border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px 14px;border:1px solid #fff;transition:transform .15s,box-shadow .15s;display:block;}
+  .note-card:hover{transform:translateY(-2px);box-shadow:0 2px 4px rgba(20,30,50,.05),0 14px 30px rgba(20,30,50,.09);}
+  .note-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;}
+  .note-cat{font-size:11px;border-radius:20px;padding:1px 9px;font-weight:500;}
+  .c-purple{background:var(--purple-soft);color:var(--purple);}
+  .c-blue{background:var(--primary-soft);color:var(--primary);}
+  .c-amber{background:var(--amber-soft);color:var(--amber);}
+  .c-green{background:var(--green-soft);color:var(--green);}
+  .c-gray{background:#f1f3f7;color:var(--text-2);}
+  .note-title{font-size:14.5px;font-weight:650;line-height:1.45;margin-bottom:7px;}
+  .note-body{font-size:12.5px;color:var(--text-2);line-height:1.75;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;}
+  .note-foot{display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding-top:10px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--text-3);}
+  .note-foot .star{color:#d8dde6;}
+
+  .new-card{background:#fff;border:1.5px dashed #d9dfe9;border-radius:var(--radius);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--text-3);padding:26px;min-height:150px;cursor:pointer;}
+  .new-card:hover{border-color:var(--primary);color:var(--primary);background:#fbfcff;}
+  .new-card .big{font-size:22px;}
+
+
+  /* 筛选与输入 */
+  input.search{font-family:inherit;outline:none;}
+  input.search:focus{border-color:var(--primary);}
+  a.chip{text-decoration:none;display:inline-block;}
+  /* 新建笔记弹层 */
+  .modal-mask{position:fixed;inset:0;background:rgba(20,28,44,.34);display:none;align-items:center;justify-content:center;z-index:100;}
+  .modal-mask:target{display:flex;}
+  .modal{background:#fff;border-radius:16px;width:560px;max-width:calc(100% - 32px);box-shadow:0 24px 60px rgba(20,30,50,.24);padding:22px 24px;}
+  .modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;}
+  .modal-head h3{font-size:16px;font-weight:650;}
+  .modal-close{font-size:18px;color:var(--text-3);text-decoration:none;line-height:1;}
+  .field{margin-bottom:13px;}
+  .field label{display:block;font-size:12px;color:var(--text-3);margin-bottom:6px;}
+  .field input,.field select,.field textarea{width:100%;border:1px solid var(--line);border-radius:9px;padding:9px 12px;font-size:13.5px;outline:none;color:var(--text);background:#fff;font-family:inherit;}
+  .field textarea{min-height:120px;resize:vertical;line-height:1.7;}
+  .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--primary);}
+  .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:6px;}
+
+  /* 侧边栏文件夹树 */
+  .nav-folder{padding:2px 0 4px;}
+  .folder-item{display:flex;align-items:center;gap:8px;padding:7px 10px 7px 30px;border-radius:9px;font-size:13px;color:var(--text-2);}
+  .folder-item:hover{background:#f4f6fa;color:var(--text);}
+  .folder-item .fi{font-size:10px;color:#c4ccd8;width:10px;text-align:center;}
+  .folder-item .n{margin-left:auto;font-size:11px;color:var(--text-3);}
+  .folder-item.add{color:var(--primary);}
+  .folder-sub .folder-item{padding-left:34px;}
+  /* 文件夹布局 */
+  .notes-layout{display:grid;grid-template-columns:200px 1fr;gap:18px;align-items:start;}
+  .folder-panel{background:#fff;border-radius:var(--radius);box-shadow:var(--shadow);padding:10px 8px;}
+  .fp-head{display:flex;align-items:center;justify-content:space-between;padding:6px 10px 8px;}
+  .fp-title{font-size:11.5px;color:var(--text-3);letter-spacing:.5px;}
+  .fp-add{color:var(--primary);font-size:14px;text-decoration:none;font-weight:600;line-height:1;}
+  .f-item{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:9px;font-size:13.5px;color:var(--text-2);}
+  .f-item:hover{background:#f6f8fb;color:var(--text);}
+  .f-item.active{background:var(--primary-soft);color:var(--primary);font-weight:600;}
+  .f-item .fi{font-size:11px;width:12px;text-align:center;color:#c4ccd8;}
+  .f-item.active .fi{color:var(--primary);}
+  .f-item .n{margin-left:auto;font-size:11px;color:var(--text-3);}
+  .f-item.ghost{color:var(--text-3);}
+  .f-item.ghost:hover{color:var(--primary);}
+  .fp-div{height:1px;background:var(--line);margin:8px 6px;}
+  .notes-main{min-width:0;}
+  .folder-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;}
+  .fh-title{font-size:15px;font-weight:650;}
+  .fh-count{font-size:12px;color:var(--text-3);font-weight:400;margin-left:8px;}
+  .folder-tag{font-size:11px;border-radius:20px;padding:1px 8px;background:#f1f3f7;color:var(--text-2);}
+  /* 下拉 */
+  .dd-wrap{position:relative;display:inline-block;}
+  .dd-menu{position:absolute;left:0;top:calc(100% + 6px);background:#fff;border:1px solid var(--line);border-radius:11px;box-shadow:0 12px 32px rgba(20,30,50,.13);padding:5px;min-width:150px;display:none;z-index:30;}
+  .dd-wrap:hover .dd-menu{display:block;}
+  .dd-menu a{display:block;font-size:12.5px;color:var(--text-2);padding:7px 10px;border-radius:8px;white-space:nowrap;}
+  .dd-menu a:hover{background:#f5f7fb;color:var(--primary);}
+  @media (max-width:900px){.notes-layout{grid-template-columns:1fr;}}
+  @media (max-width:1100px){.masonry{grid-template-columns:repeat(2,1fr);}}
+  @media (max-width:900px){.masonry{grid-template-columns:1fr;}.sidebar{display:none;}.main{padding:18px;}}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-logo">知</div><div><div class="brand-name">知记</div><div class="brand-sub">Personal Knowledge</div></div></div>
+    <nav class="nav">
+      <div class="nav-title">工作台</div>
+      <a class="nav-item" href="../知记 V1/首页 · 工作台总览.html" target="_top"><span class="ico">◈</span>首页</a>
+      <a class="nav-item" href="../知记 V1/待办中心.html" target="_top"><span class="ico">☑</span>待办<span class="count">5</span></a>
+      <a class="nav-item active" href="../知记 V1/笔记.html" target="_top"><span class="ico">✎</span>笔记<span class="count">12</span></a>
+      <div class="nav-folder">
+        <a class="folder-item" href="#fd-all"><span class="fi">▸</span>全部笔记<span class="n">12</span></a>
+        <div class="folder-sub">
+          <a class="folder-item" href="#fd-work"><span class="fi">▸</span>工作<span class="n">5</span></a>
+          <a class="folder-item" href="#fd-study"><span class="fi">▸</span>学习<span class="n">3</span></a>
+          <a class="folder-item" href="#fd-read"><span class="fi">▸</span>读书<span class="n">2</span></a>
+          <a class="folder-item" href="#fd-life"><span class="fi">▸</span>生活<span class="n">2</span></a>
+        </div>
+        <a class="folder-item add" href="#new-folder"><span class="fi">＋</span>新建文件夹</a>
+      </div>
+      <div class="nav-title">知识库</div>
+      <a class="nav-item" href="../知记 V1/知识库 · 文档管理.html" target="_top"><span class="ico">▤</span>全部文档</a>
+      <a class="nav-item" href="../知记 V1/知识库 · 文档管理.html" target="_top"><span class="ico">☆</span>收藏</a>
+      <a class="nav-item" href="../知记 V1/首页 · 工作台总览.html" target="_top"><span class="ico">⇄</span>同步设置</a>
+    </nav>
+    <div class="sidebar-foot"><div class="avatar">张</div><div><div class="user-name">张先生</div><div class="user-meta">本地存储 · 已同步</div></div></div>
+  </aside>
+
+  <main class="main">
+    <div class="page-head">
+      <div>
+        <h1>笔记</h1>
+        <p>灵感、摘录、随手一记，都收在这里。</p>
+      </div>
+      <div><a class="btn btn-primary" href="#new-note">＋ 写笔记</a></div>
+    </div>
+
+    <div class="notes-layout">
+      <aside class="folder-panel">
+        <div class="fp-head">
+          <span class="fp-title">文件夹</span>
+          <a class="fp-add" href="#new-folder">＋</a>
+        </div>
+        <a class="f-item active" href="#fd-all"><span class="fi">▸</span>全部笔记<span class="n">12</span></a>
+        <a class="f-item" href="#fd-work"><span class="fi">▸</span>工作<span class="n">5</span></a>
+        <a class="f-item" href="#fd-study"><span class="fi">▸</span>学习<span class="n">3</span></a>
+        <a class="f-item" href="#fd-read"><span class="fi">▸</span>读书<span class="n">2</span></a>
+        <a class="f-item" href="#fd-life"><span class="fi">▸</span>生活<span class="n">2</span></a>
+        <div class="fp-div"></div>
+        <a class="f-item ghost" href="#new-folder"><span class="fi">＋</span>新建文件夹</a>
+        <a class="f-item ghost" href="#fd-manage"><span class="fi">✎</span>管理文件夹</a>
+      </aside>
+
+      <section class="notes-main">
+        <div class="folder-head">
+          <div class="fh-title">全部笔记 <span class="fh-count">12 条</span></div>
+          <span class="dd-wrap"><a class="btn btn-ghost" href="#" style="padding:7px 13px;font-size:12.5px;">移动到文件夹 ▾</a>
+            <div class="dd-menu"><a href="#fd-work">工作</a><a href="#fd-study">学习</a><a href="#fd-read">读书</a><a href="#fd-life">生活</a><a href="#new-folder">＋ 新建文件夹</a></div>
+          </span>
+        </div>
+        <div class="folder-view" id="folder-all">
+
+    <div class="toolbar">
+      <input class="search" type="text" placeholder="⌕ 搜索笔记标题或内容…">
+      <div class="chips">
+        <a class="chip active" href="#all">全部</a>
+        <a class="chip" href="#cat-md">方法论</a>
+        <a class="chip" href="#cat-meeting">会议</a>
+        <a class="chip" href="#cat-read">读书</a>
+        <a class="chip" href="#cat-other">碎片</a>
+      </div>
+    </div>
+
+    <div class="masonry">
+      <a class="note-card" href="../知记 V1/笔记.html" target="_top">
+        <div class="note-head"><span class="note-cat c-purple">方法论</span><span class="folder-tag">工作</span><span class="folder-tag">工作</span></div>
+        <div class="note-title">如何把复杂权限场景归纳为可复用规则</div>
+        <div class="note-body">组合枚举 + 因果建模：先把资源 × 动作 × 范围展开成矩阵，观察高频组合，再抽象出稳定的判断条件。关键是不要一开始就追求完备，而是从真实用例倒推最小规则集。</div>
+        <div class="note-foot"><span>今天 14:22</span><span class="star">☆</span></div>
+      </a>
+
+      <a class="note-card" href="../知记 V1/笔记.html" target="_top">
+        <div class="note-head"><span class="note-cat c-blue">会议</span><span class="folder-tag">工作</span></div>
+        <div class="note-title">周会摘录：Q4 版本节奏对齐</div>
+        <div class="note-body">本期聚焦数据一致性，接口层先收敛字段范围，再推进前端联调。设计侧本周给出原型终稿，测试用例下周开始评审。风险点：第三方依赖的联调窗口偏紧。</div>
+        <div class="note-foot"><span>今天 10:05</span><span class="star">☆</span></div>
+      </a>
+
+      <a class="note-card" href="../知记 V1/笔记.html" target="_top">
+        <div class="note-head"><span class="note-cat c-amber">读书</span><span class="folder-tag">读书</span></div>
+        <div class="note-title">读书笔记 ·《把时间当作朋友》</div>
+        <div class="note-body">心智模式决定效率。管理时间本质上是管理自己的注意力——把注意力投放到能产生复利的事情上，而不是被紧急但无价值的事务牵着走。</div>
+        <div class="note-foot"><span>昨天 22:40</span><span class="star">☆</span></div>
+      </a>
+
+      <a class="note-card" href="../知记 V1/笔记.html" target="_top">
+        <div class="note-head"><span class="note-cat c-gray">碎片</span><span class="folder-tag">学习</span></div>
+        <div class="note-title">Random thoughts on local-first apps</div>
+        <div class="note-body">Local-first 的关键是把冲突解决做进数据模型，而不是补丁式中和。同步只是结果，真正的设计挑战在于「离线期间用户看到的还是不是同一份真相」。</div>
+        <div class="note-foot"><span>昨天 18:12</span><span class="star">☆</span></div>
+      </a>
+
+      <a class="note-card" href="../知记 V1/笔记.html" target="_top">
+        <div class="note-head"><span class="note-cat c-green">生活</span><span class="folder-tag">生活</span></div>
+        <div class="note-title">周末计划清单</div>
+        <div class="note-body">1. 去潘家园旧书市场淘两本；2. 把阳台的绿植重新分盆；3. 尝试做一次手冲，记录研磨度与水温。4. 晚上整理下周的外出安排。</div>
+        <div class="note-foot"><span>11 月 24 日</span><span class="star">☆</span></div>
+      </a>
+
+      <a class="note-card" href="../知记 V1/笔记.html" target="_top">
+        <div class="note-head"><span class="note-cat c-purple">方法论</span></div>
+        <div class="note-title">接口字段收敛的三个原则</div>
+        <div class="note-body">一、只暴露调用方真正需要的字段；二、命名与数据模型对齐，避免同义不同名；三、任何新增字段都先问：调用方能否用它做出一个明确决策。</div>
+        <div class="note-foot"><span>11 月 22 日</span><span class="star">☆</span></div>
+      </a>
+
+      <a class="note-card new-card" href="#new-note">
+        <div class="big">＋</div>
+        <div>新建一条笔记</div>
+      </a>
+    </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- 新建笔记弹层 -->
+  <div class="modal-mask" id="new-note">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>写一条笔记</h3>
+        <a class="modal-close" href="#">✕</a>
+      </div>
+      <div class="field">
+        <label>标题</label>
+        <input type="text" placeholder="给这条笔记起个标题">
+      </div>
+      <div class="field">
+        <label>所在文件夹</label>
+        <select><option>工作</option><option>学习</option><option>读书</option><option>生活</option></select>
+      </div>
+      <div class="field">
+        <label>分类</label>
+        <select><option>方法论</option><option>会议</option><option>读书</option><option>碎片</option></select>
+      </div>
+      <div class="field">
+        <label>内容</label>
+        <textarea placeholder="记录你的想法、摘录或待整理的内容……"></textarea>
+      </div>
+      <div class="modal-actions">
+        <a class="btn btn-ghost" href="#">取消</a>
+        <a class="btn btn-primary" href="#">保存笔记</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新建文件夹 -->
+  <div class="modal-mask" id="new-folder">
+    <div class="modal" style="width:420px;">
+      <div class="modal-head"><h3>新建文件夹</h3><a class="modal-close" href="#">✕</a></div>
+      <div class="field">
+        <label>文件夹名称</label>
+        <input type="text" placeholder="例如：项目复盘">
+      </div>
+      <div class="field">
+        <label>上级文件夹</label>
+        <select><option>（顶级文件夹）</option><option>工作</option><option>学习</option><option>读书</option><option>生活</option></select>
+      </div>
+      <div class="modal-actions"><a class="btn btn-ghost" href="#">取消</a><a class="btn btn-primary" href="#">创建文件夹</a></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

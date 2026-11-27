@@ -1,0 +1,20 @@
+{
+  "name": "zhiji",
+  "version": "0.1.0",
+  "private": true,
+  "description": "知记 · 个人知识库（待办 / 笔记 / 知识库）",
+  "type": "module",
+  "packageManager": "pnpm@11.7.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "pnpm -C apps/web build",
+    "start": "NODE_ENV=production node apps/server/src/main.ts",
+    "prototype": "node scripts/serve-prototype.mjs",
+    "test": "node --test apps/server/test/*.test.ts",
+    "seed": "node apps/server/scripts/seed.ts",
+    "backup": "bash scripts/backup.sh"
+  }
+}
