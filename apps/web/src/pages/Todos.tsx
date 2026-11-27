@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useMediaQuery } from '@/lib/useMediaQuery'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { CheckSquare, Plus, Trash2 } from 'lucide-react'
 import type { TodoDto, TodoListDto, TodoListWithCount } from '@zhiji/shared'
@@ -135,6 +136,14 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
     onError: (e: Error) => toast.error(e.message),
   })
 
+  // 回车即保存：显式处理，避免依赖浏览器隐式提交规则；输入法选词中的回车不提交
+  const submitOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+    e.preventDefault()
+    if (draft.trim() && !quickCreate.isPending) quickCreate.mutate(draft.trim())
+  }
+  const isNarrow = useMediaQuery('(max-width: 639px)')
+
   const delList = useMutation({
     mutationFn: ({ id, moveTo }: { id: string; moveTo?: string }) =>
       api.del(`/todos/lists/${id}${moveTo ? `?moveTo=${moveTo}` : ''}`),
@@ -256,20 +265,13 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="添加一项待办，回车即可保存…"
+          onKeyDown={submitOnEnter}
+          placeholder={isNarrow ? '添加一项待办…' : '添加一项待办，回车即可保存…'}
           maxLength={200}
           aria-label="添加一项待办"
-          className="hidden min-w-0 flex-1 bg-transparent py-1 text-[14px] outline-none placeholder:text-ink-3 sm:block"
+          className="min-w-0 flex-1 bg-transparent py-1 text-[14px] outline-none placeholder:text-ink-3"
         />
         <div className="flex w-full shrink-0 items-center gap-1.5 sm:w-auto">
-          <input
-            className="min-w-0 flex-1 bg-transparent py-1 text-[14px] outline-none placeholder:text-ink-3 sm:hidden"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="添加一项待办…"
-            maxLength={200}
-            aria-label="添加一项待办"
-          />
           <ListPicker lists={lists.data ?? []} value={draftList} onChange={setDraftList} onCreate={() => setListOpen(true)} />
           <QuickDuePicker onPick={setDraftDue} label={draftDue ? formatDraftDue(draftDue) : '设置时间'} />
           <button type="submit" className="btn btn-primary !py-1.5 !text-[12.5px]" disabled={!draft.trim() || quickCreate.isPending}>
@@ -379,7 +381,8 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
               </button>
               <button
                 aria-label={`删除清单 ${l.name}`}
-                className="rounded-full p-1 text-ink-3 opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger group-hover:opacity-100 max-sm:opacity-100"
+                title={`删除清单「${l.name}」`}
+                className="rounded-full p-1 text-ink-3 opacity-60 transition-[opacity,color,background] hover:bg-danger-soft hover:text-danger focus-visible:text-danger group-hover:opacity-100"
                 onClick={() => setDeletingList(l)}
               >
                 <Trash2 size={12} />

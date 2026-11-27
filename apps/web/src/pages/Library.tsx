@@ -283,7 +283,10 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                 <table className="w-full min-w-[640px] border-collapse text-[13px]">
                   <thead>
                     <tr className="text-left text-[11.5px] text-ink-3">
-                      <th className="px-5 py-2 font-medium">名称</th>
+                      <th className="px-5 py-2 font-medium">
+                        名称
+                        <span className="sr-only">（当前排序：{SORT_LABEL[sort]}）</span>
+                      </th>
                       <th className="px-3 py-2 font-normal">分类</th>
                       <th className="px-3 py-2 text-right font-normal">大小</th>
                       <th className="px-3 py-2 font-normal">修改时间</th>
@@ -294,7 +297,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                     {docs.data.items.map((d) => (
                       <tr key={d.id} className="group border-t border-[#f4f6f9] transition-colors hover:bg-[#fafbfd]">
                         <td className="max-w-0 px-5 py-2.5">
-                          <Link to={`/docs/${d.id}`} className="flex items-center gap-3">
+                          <Link to={`/docs/${d.id}`} className="flex items-center gap-3" aria-label={`打开 ${d.name}`} data-name={d.name}>
                             <FileIcon ext={d.ext} />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">

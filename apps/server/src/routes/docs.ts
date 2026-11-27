@@ -106,6 +106,11 @@ export function docRoutes(db: Client, docsDir: string) {
 
   app.post('/categories', async (c) => {
     const input = parse(DocCategoryInput, await c.req.json().catch(() => ({})))
+    const dup = await db.execute(
+      `SELECT id FROM doc_categories WHERE deleted_at IS NULL AND name = ? AND IFNULL(parent_id, '') = ?`,
+      [input.name, input.parentId ?? ''],
+    )
+    if (dup.rows.length) throw conflict(`同一层级下已有名为「${input.name}」的分类`)
     if (input.parentId) {
       const parent = await db.execute(
         'SELECT parent_id FROM doc_categories WHERE id = ? AND deleted_at IS NULL',
@@ -207,7 +212,8 @@ export function docRoutes(db: Client, docsDir: string) {
     const orderBy = {
       modified: 'd.updated_at DESC',
       created: 'd.created_at DESC',
-      name: 'd.name COLLATE NOCASE ASC',
+      // NOCASE 只作用于 ASCII；中文按码点排序，结果稳定且符合直觉（拼音级排序需额外索引，暂不引入）
+      name: 'd.name ASC',
       size: 'd.size_bytes DESC',
     }[q.sort]
 

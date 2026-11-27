@@ -113,6 +113,8 @@ export function todoRoutes(db: Client) {
 
   app.post('/lists', async (c) => {
     const input = parse(TodoListInput, await c.req.json().catch(() => ({})))
+    const dup = await db.execute('SELECT id FROM todo_lists WHERE deleted_at IS NULL AND name = ?', [input.name])
+    if (dup.rows.length) throw conflict(`已有名为「${input.name}」的清单`)
     const now = Date.now()
     const id = newId('lst')
     const max = await db.execute('SELECT COALESCE(MAX(sort_order), -1) AS m FROM todo_lists')

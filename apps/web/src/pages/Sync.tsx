@@ -6,6 +6,7 @@ import { useToast } from '@/components/Toast'
 import { api } from '@/lib/api'
 import { fmtBytes } from '@/lib/format'
 import { useInvalidate, useOverview, useSettings } from '@/lib/queries'
+import { Link } from '@/App'
 
 const TABS = [
   { key: 'local', label: '本地存储', icon: HardDrive },
@@ -165,25 +166,6 @@ function CodeBlock({ lines }: { lines: string[] }) {
 
 function BackupPanel({ dataDir }: { dataDir?: string }) {
   const toast = useToast()
-  const invalidate = useInvalidate()
-  const [quota, setQuota] = useState<number | ''>('')
-  const settings = useSettings()
-  const [nickname, setNickname] = useState('')
-
-  useEffect(() => {
-    if (settings.data) setNickname(settings.data.nickname)
-  }, [settings.data])
-
-  const saveNickname = useMutation({
-    mutationFn: () => api.patch('/settings', { nickname: nickname.trim() }),
-    onSuccess: () => {
-      toast.success('昵称已更新')
-      invalidate()
-      settings.refetch()
-    },
-    onError: (e: Error) => toast.error(e.message),
-  })
-
   return (
     <>
       <section className="card p-6">
@@ -197,48 +179,13 @@ function BackupPanel({ dataDir }: { dataDir?: string }) {
       </section>
 
       <section className="card p-6">
-        <h2 className="card-title mb-4">个人信息</h2>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className="field-label">称呼</label>
-            <div className="flex gap-2">
-              <input className="input" value={nickname} maxLength={20} onChange={(e) => setNickname(e.target.value)} />
-              <button className="btn btn-primary shrink-0" disabled={!nickname.trim() || nickname === settings.data?.nickname} onClick={() => saveNickname.mutate()}>
-                保存
-              </button>
-            </div>
-          </div>
-          <div>
-            <label className="field-label">存储配额（GB，仅用于进度展示）</label>
-            <div className="flex gap-2">
-              <input
-                className="input"
-                type="number"
-                min={1}
-                max={1000}
-                value={quota === '' ? (settings.data?.storageQuotaGb ?? '') : quota}
-                onChange={(e) => setQuota(e.target.value === '' ? '' : Number(e.target.value))}
-              />
-              <button
-                className="btn btn-ghost shrink-0"
-                disabled={quota === '' || quota === settings.data?.storageQuotaGb}
-                onClick={() =>
-                  api
-                    .patch('/settings', { storageQuotaGb: Number(quota) })
-                    .then(() => {
-                      toast.success('配额已更新')
-                      invalidate()
-                      settings.refetch()
-                      setQuota('')
-                    })
-                    .catch((e: Error) => toast.error(e.message))
-                }
-              >
-                更新
-              </button>
-            </div>
-          </div>
-        </div>
+        <h2 className="card-title mb-2">个人信息</h2>
+        <p className="mb-4 text-[13px] leading-relaxed text-ink-2">
+          称呼与存储配额在「偏好设置」中统一管理，这里不再重复提供入口，避免两处修改不一致。
+        </p>
+        <Link to="/settings" className="btn btn-ghost">
+          前往偏好设置
+        </Link>
       </section>
     </>
   )

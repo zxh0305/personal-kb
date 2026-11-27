@@ -32,9 +32,10 @@ export function useRoute(): { path: string; navigate: (to: string, opts?: { repl
     query: url.searchParams,
     navigate: (to, opts) => {
       const [p, s] = to.split('?')
+      const samePath = p === location.pathname
       window.history[opts?.replace ? 'replaceState' : 'pushState']({}, '', s ? `${p}?${s}` : p)
       window.dispatchEvent(new Event('zhiji:navigate'))
-      window.scrollTo({ top: 0 })
+      if (!samePath) window.scrollTo({ top: 0 })
     },
   }
 }
@@ -60,9 +61,11 @@ export function Link({
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
         e.preventDefault()
         onClick?.()
+        // 只有路径变化时才回到顶部（同一路由内的 hash / 查询变化不应跳走）
+        const samePath = to.split('?')[0] === location.pathname
         window.history.pushState({}, '', to)
         window.dispatchEvent(new Event('zhiji:navigate'))
-        window.scrollTo({ top: 0 })
+        if (!samePath) window.scrollTo({ top: 0 })
       }}
       {...rest}
     >

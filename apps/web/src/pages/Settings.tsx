@@ -24,6 +24,8 @@ export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
   }, [settings.data])
 
   const dirty = settings.data && (nickname.trim() !== settings.data.nickname || quota !== String(settings.data.storageQuotaGb))
+  const quotaNum = Number(quota)
+  const quotaInvalid = !Number.isFinite(quotaNum) || quotaNum < 1 || quotaNum > 1000
 
   const save = useMutation({
     mutationFn: () => api.patch('/settings', { nickname: nickname.trim(), storageQuotaGb: Number(quota) }),
@@ -41,8 +43,8 @@ export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
       title="偏好设置"
       subtitle="称呼、存储配额与数据位置。所有设置都保存在本地。"
       actions={
-        <button className="btn btn-primary" disabled={!dirty || !nickname.trim() || save.isPending} onClick={() => save.mutate()}>
-          {save.isPending ? '保存中…' : dirty ? '保存修改' : '已保存'}
+        <button className="btn btn-primary" disabled={!dirty || !nickname.trim() || quotaInvalid || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? '保存中…' : dirty ? (quotaInvalid ? '配额无效' : '保存修改') : '已保存'}
         </button>
       }
       maxWidth={880}
@@ -62,8 +64,18 @@ export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
               <label className="field-label flex items-center gap-1">
                 <Gauge size={12} /> 存储配额（GB）
               </label>
-              <input className="input" type="number" min={1} max={1000} value={quota} onChange={(e) => setQuota(e.target.value)} />
-              <p className="mt-1.5 text-[11.5px] text-ink-3">只用于知识库的存储进度条展示，不会限制上传。</p>
+              <input
+                className={`input ${quotaInvalid ? '!border-danger' : ''}`}
+                type="number"
+                min={1}
+                max={1000}
+                value={quota}
+                aria-invalid={quotaInvalid}
+                onChange={(e) => setQuota(e.target.value)}
+              />
+              <p className={`mt-1.5 text-[11.5px] ${quotaInvalid ? 'text-danger' : 'text-ink-3'}`}>
+                {quotaInvalid ? '请输入 1 到 1000 之间的整数（GB）' : '只用于知识库的存储进度条展示，不会限制上传。'}
+              </p>
             </div>
           </div>
         </section>

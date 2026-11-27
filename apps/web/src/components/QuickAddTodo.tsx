@@ -230,7 +230,12 @@ export function EditTodoModal({
           <button className="btn btn-ghost" onClick={onClose}>
             取消
           </button>
-          <button className="btn btn-primary" onClick={() => title.trim() && save.mutate({ title: title.trim(), listId, priority, dueAt, note: note.trim() || null })} disabled={save.isPending}>
+          <button
+            className="btn btn-primary"
+            onClick={() => title.trim() && save.mutate({ title: title.trim(), listId, priority, dueAt, note: note.trim() || null })}
+            disabled={save.isPending || !title.trim()}
+            title={!title.trim() ? '待办内容不能为空' : undefined}
+          >
             {save.isPending ? '保存中…' : '保存'}
           </button>
         </>
@@ -393,7 +398,7 @@ export function TodoListEditorModal({
             取消
           </button>
           <button className="btn btn-primary" disabled={!name.trim() || create.isPending} onClick={() => create.mutate()}>
-            创建
+            {create.isPending ? '创建中…' : '创建'}
           </button>
         </>
       }

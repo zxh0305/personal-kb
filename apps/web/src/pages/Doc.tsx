@@ -137,7 +137,19 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
           </div>
         </div>
       )}
-      {doc.error && <ErrorBlock message={(doc.error as Error).message} onRetry={() => doc.refetch()} />}
+      {doc.error && (
+        <div className="card">
+          <ErrorBlock
+            message={`${(doc.error as Error).message}。可能链接已失效，或文档已被删除。`}
+            onRetry={() => doc.refetch()}
+          />
+          <div className="flex justify-center pb-8">
+            <button className="btn btn-ghost" onClick={() => navigate('/library')}>
+              <ChevronLeft size={14} /> 返回知识库
+            </button>
+          </div>
+        </div>
+      )}
 
       {d && (
         <div className="grid items-start gap-5 lg:grid-cols-[1fr_280px]">

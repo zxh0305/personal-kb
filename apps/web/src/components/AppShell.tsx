@@ -44,10 +44,28 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
   const { data: settings } = useSettings()
   const counts = overview?.counts
 
+  const drawerRef = useRef<HTMLElement>(null)
+  const menuBtnRef = useRef<HTMLButtonElement>(null)
+
   // 路由变化时关闭移动端抽屉
   useEffect(() => {
     setMobileOpen(false)
   }, [active])
+
+  // 抽屉：打开后聚焦第一个链接；Esc 关闭；关闭后焦点回到汉堡按钮
+  useEffect(() => {
+    if (!mobileOpen) return
+    const first = drawerRef.current?.querySelector<HTMLElement>('a, button')
+    first?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileOpen(false)
+        menuBtnRef.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [mobileOpen])
 
   return (
     <div className="flex min-h-screen bg-bg">
@@ -56,10 +74,13 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
         <div
           className="fixed inset-0 z-40 bg-[rgb(20_28_44/0.28)] lg:hidden"
           onClick={() => setMobileOpen(false)}
-          aria-hidden
+          aria-hidden="true"
         />
       )}
       <aside
+        ref={drawerRef}
+        id="app-drawer"
+        data-open={mobileOpen ? 'true' : 'false'}
         className={`fixed inset-y-0 left-0 z-50 flex w-[248px] shrink-0 flex-col border-r border-line bg-white px-3.5 py-5 transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
           mobileOpen ? 'translate-x-0 shadow-pop' : '-translate-x-full'
         }`}
@@ -157,9 +178,12 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
         <header className="sticky top-0 z-30 border-b border-line/80 bg-bg/85 backdrop-blur-md">
           <div className="mx-auto flex items-center gap-3 px-5 py-3 lg:px-9" style={{ maxWidth }}>
             <button
+              ref={menuBtnRef}
               className="rounded-lg border border-line bg-white p-1.5 text-ink-2 lg:hidden"
               onClick={() => setMobileOpen(true)}
               aria-label="打开导航"
+              aria-expanded={mobileOpen}
+              aria-controls="app-drawer"
             >
               <Menu size={16} />
             </button>

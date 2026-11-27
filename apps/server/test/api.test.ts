@@ -180,3 +180,36 @@ test('设置：昵称会反映到首页问候', async () => {
   assert.ok(ov.greeting.includes('测试用户'))
   await call('PATCH', '/api/settings', { nickname: '张先生' })
 })
+
+test('校验错误提示为中文（数字范围 / 必填 / 枚举）', async () => {
+  const num = await call('PATCH', '/api/settings', { storageQuotaGb: 0 })
+  assert.equal(num.status, 400)
+  assert.doesNotMatch(num.json!.error!.message, /Too small|expected/i, '提示不应出现英文原文')
+  assert.match(num.json!.error!.message, /1/, '提示应说明下限')
+
+  const big = await call('PATCH', '/api/settings', { storageQuotaGb: 5000 })
+  assert.equal(big.status, 400)
+  assert.doesNotMatch(big.json!.error!.message, /Too big|expected/i)
+
+  const badEnum = await call('POST', '/api/notes', { title: 'x', category: '不存在的分类' })
+  assert.equal(badEnum.status, 400)
+  assert.doesNotMatch(badEnum.json!.error!.message, /Invalid|expected/i)
+})
+
+test('同一层级不允许重名（清单 / 文件夹 / 文档分类）', async () => {
+  const list = await call('POST', '/api/todos/lists', { name: '工作' })
+  assert.equal(list.status, 409, '已存在同名清单应拒绝')
+  assert.equal(list.json!.error!.code, 'CONFLICT')
+
+  const folder = await call('POST', '/api/notes/folders', { name: '工作' })
+  assert.equal(folder.status, 409)
+
+  const cat = await call('POST', '/api/library/categories', { name: '技术文档' })
+  assert.equal(cat.status, 409)
+
+  // 不同层级仍可同名
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string; name: string }[]
+  const top = cats.find((c) => c.name === '技术文档')!
+  const child = await call('POST', '/api/library/categories', { name: '技术文档', parentId: top.id })
+  assert.equal(child.status, 201, '不同层级下同名应允许')
+})

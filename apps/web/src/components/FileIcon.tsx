@@ -14,7 +14,7 @@ export function FileIcon({ ext, size = 32 }: { ext: string; size?: number }) {
     <div
       className={`flex shrink-0 items-center justify-center rounded-lg text-[10px] font-bold uppercase ${FILE_TONE[ext] ?? 'bg-[#f1f3f7] text-ink-2'}`}
       style={{ width: size, height: size, fontSize: Math.round(size * 0.3) }}
-      aria-hidden
+      aria-hidden="true"
     >
       {ext}
     </div>

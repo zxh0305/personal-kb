@@ -78,6 +78,11 @@ export function noteRoutes(db: Client) {
 
   app.post('/folders', async (c) => {
     const input = parse(FolderInput, await c.req.json().catch(() => ({})))
+    const dup = await db.execute(
+      `SELECT id FROM note_folders WHERE deleted_at IS NULL AND name = ? AND IFNULL(parent_id, '') = ?`,
+      [input.name, input.parentId ?? ''],
+    )
+    if (dup.rows.length) throw conflict(`同一层级下已有名为「${input.name}」的文件夹`)
     if (input.parentId) {
       const parent = await db.execute('SELECT id FROM note_folders WHERE id = ? AND deleted_at IS NULL', [
         input.parentId,

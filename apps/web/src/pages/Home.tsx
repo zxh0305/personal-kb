@@ -161,6 +161,12 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     placeholder="输入待办事项，回车保存…"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault()
+                        if (draft.trim() && !addQuick.isPending) addQuick.mutate(draft.trim())
+                      }
+                    }}
                     className="min-w-0 flex-1 bg-transparent py-2 text-[13px] outline-none placeholder:text-ink-3"
                   />
                   <Dropdown
