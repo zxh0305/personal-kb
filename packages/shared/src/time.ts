@@ -8,7 +8,25 @@
  * 只有“本地 00:00 → 时间戳”这一步需要时区换算。
  */
 
-export const APP_TZ = process.env.APP_TZ || 'Asia/Shanghai'
+/**
+ * 服务端时区：可在启动时用 APP_TZ 覆盖。
+ * 注意：本文件同时被浏览器端引用（格式化展示），浏览器里没有 process，
+ * 因此用 globalThis 做特性检测而不是直接读 process.env。
+ * 前端行为不依赖具体时区值（只做格式化），由服务端在响应中给出日期语义。
+ */
+export const APP_TZ =
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.APP_TZ ||
+  'Asia/Shanghai'
+
+/** 前端设置：覆盖日期计算与格式化使用的时区（例如手机在别的时区时由服务端告知） */
+let clientTz: string | null = null
+export function setAppTimeZone(tz: string | null): void {
+  clientTz = tz && tz.trim() ? tz.trim() : null
+}
+/** 当前生效时区 */
+export function appTz(): string {
+  return clientTz ?? APP_TZ
+}
 
 const DAY_MS = 86_400_000
 const WEEK_START_MONDAY_OFFSET = 4 // 1970-01-01 是周四
@@ -20,7 +38,7 @@ export interface DayParts {
 }
 
 /** 某时间戳在 tz 下的年月日 */
-export function localDay(ts: number, tz = APP_TZ): DayParts {
+export function localDay(ts: number, tz: string = appTz()): DayParts {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: tz,
     year: 'numeric',
@@ -54,12 +72,12 @@ export function weekdayIndex(day: string): number {
 }
 
 /** 本地“今天”，可带天数偏移 */
-export function todayStr(tz = APP_TZ, offsetDays = 0): string {
+export function todayStr(tz: string = appTz(), offsetDays = 0): string {
   return addDays(formatDay(localDay(Date.now(), tz)), offsetDays)
 }
 
 /** 本周一（周一开始计周） */
-export function weekStartStr(tz = APP_TZ): string {
+export function weekStartStr(tz: string = appTz()): string {
   const today = todayStr(tz)
   return addDays(today, -weekdayIndex(today))
 }
@@ -70,7 +88,7 @@ export function weekStartStr(tz = APP_TZ): string {
  * 当前所有 IANA 时区偏移都是 15 分钟的整数倍，必然精确；
  * 同时额外校验前后一分钟，保证返回的是真实边界。
  */
-export function startOfLocalDay(day: string, tz = APP_TZ): number {
+export function startOfLocalDay(day: string, tz: string = appTz()): number {
   const guess = Date.parse(`${day}T00:00:00Z`)
   const before = (ts: number) => formatDay(localDay(ts, tz)) < day
   const inDay = (ts: number) => formatDay(localDay(ts, tz)) === day
@@ -100,17 +118,17 @@ export function startOfLocalDay(day: string, tz = APP_TZ): number {
 }
 
 /** 时间戳所在本地日 00:00 */
-export function startOfDayOf(ts: number, tz = APP_TZ): number {
+export function startOfDayOf(ts: number, tz: string = appTz()): number {
   return startOfLocalDay(formatDay(localDay(ts, tz)), tz)
 }
 
 /** 本周一 00:00 */
-export function startOfWeek(tz = APP_TZ): number {
+export function startOfWeek(tz: string = appTz()): number {
   return startOfLocalDay(weekStartStr(tz), tz)
 }
 
 /** 下周一 00:00（本周的右开边界） */
-export function endOfWeek(tz = APP_TZ): number {
+export function endOfWeek(tz: string = appTz()): number {
   return startOfLocalDay(addDays(weekStartStr(tz), 7), tz)
 }
 
@@ -118,7 +136,7 @@ export function endOfWeek(tz = APP_TZ): number {
  * 解析“今天 18:00 / 明天 09:00 / 本周五 / 周五 / 2026-12-01 14:30”这类简写。
  * 返回 UTC 毫秒；无法识别返回 null。
  */
-export function parseDueText(input: string, tz = APP_TZ): number | null {
+export function parseDueText(input: string, tz: string = appTz()): number | null {
   const s = input.trim()
   if (!s) return null
 

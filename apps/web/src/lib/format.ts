@@ -1,4 +1,5 @@
 import {
+  appTz,
   addDays,
   formatDay,
   localDay,
@@ -17,7 +18,7 @@ export function fmtTime(ts: number | null | undefined, now = Date.now()): string
   const today = formatDay(localDay(now))
   const day = formatDay(d)
   const time = new Date(ts).toLocaleTimeString('zh-CN', {
-    timeZone: 'Asia/Shanghai',
+    timeZone: appTz(),
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
@@ -33,7 +34,7 @@ export function fmtTime(ts: number | null | undefined, now = Date.now()): string
 function clock(ts: number): string {
   const d = localDay(ts)
   const hm = new Date(ts).toLocaleTimeString('en-GB', {
-    timeZone: 'Asia/Shanghai',
+    timeZone: appTz(),
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
@@ -41,7 +42,7 @@ function clock(ts: number): string {
   return hm.endsWith(':00') ? `${Number(hm.slice(0, 2))} 点` : hm
 }
 const hasClock = (ts: number): boolean =>
-  new Date(ts).toLocaleTimeString('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit' }) !== '00:00'
+  new Date(ts).toLocaleTimeString('en-GB', { timeZone: appTz(), hour: '2-digit', minute: '2-digit' }) !== '00:00'
 
 const WEEK_CN = '日一二三四五六'
 
@@ -88,7 +89,7 @@ export function toDatetimeLocal(ts: number | null): string {
   if (!ts) return ''
   const d = localDay(ts)
   const t = new Date(ts).toLocaleTimeString('en-GB', {
-    timeZone: 'Asia/Shanghai',
+    timeZone: appTz(),
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,

@@ -231,6 +231,8 @@ export interface DocCategoryWithCount extends DocCategoryDto {
 }
 
 export interface OverviewDto {
+  /** 服务端计算日期所用的时区，前端据此格式化展示 */
+  timeZone: string
   greeting: string
   nickname: string
   counts: Counts

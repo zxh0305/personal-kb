@@ -1,3 +1,4 @@
+import { appTz } from '@zhiji/shared'
 import { useState, type ReactNode } from 'react'
 import { Check, Search } from 'lucide-react'
 import { addDays, startOfLocalDay, todayStr, weekdayIndex, type TodoDto, type TodoListDto } from '@zhiji/shared'
@@ -86,7 +87,7 @@ export function TodoRow({
   const completedTime =
     todo.done && todo.completedAt
       ? new Date(todo.completedAt).toLocaleTimeString('zh-CN', {
-          timeZone: 'Asia/Shanghai',
+          timeZone: appTz(),
           hour: '2-digit',
           minute: '2-digit',
           hour12: false,

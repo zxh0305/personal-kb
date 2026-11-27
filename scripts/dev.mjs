@@ -35,6 +35,12 @@ function shutdown(code = 0) {
 process.on('SIGINT', () => shutdown(0))
 process.on('SIGTERM', () => shutdown(0))
 
-start('server', 'node', ['--watch-path=apps/server/src', 'apps/server/src/main.ts'], '36')
+// PHP_CLI_SERVER_WORKERS 等无关；关键：后端只监听 127.0.0.1，前端 Vite 也绑定 127.0.0.1
+start('server', 'node', ['--watch-path=apps/server/src', '--watch-path=packages/shared/src', 'apps/server/src/main.ts'], '36')
 await new Promise((r) => setTimeout(r, 800))
 start('web', 'pnpm', ['-C', 'apps/web', 'dev'], '35')
+
+console.log(
+  '\n\x1b[32m  前端  http://127.0.0.1:5173\x1b[0m  （热更新，开发用）' +
+    '\n\x1b[32m  后端  http://127.0.0.1:8787/api\x1b[0m\n',
+)

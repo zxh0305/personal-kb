@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 import {
+  APP_TZ,
   PAGE_SIZES,
   SettingsPatch,
   startOfDayOf,
@@ -105,6 +106,7 @@ export function appRoutes(db: Client, dataDir: string) {
     )
 
     const data: OverviewDto = {
+      timeZone: APP_TZ,
       greeting: greeting(now, nickname),
       nickname,
       counts: {

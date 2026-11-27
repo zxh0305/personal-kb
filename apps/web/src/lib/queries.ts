@@ -1,4 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect } from 'react'
+import { setAppTimeZone } from '@zhiji/shared'
 import { api } from '@/lib/api'
 import type { Counts, OverviewDto, Settings } from '@zhiji/shared'
 
@@ -7,11 +9,17 @@ import type { Counts, OverviewDto, Settings } from '@zhiji/shared'
  * 这样“首页数字 = 各模块真实数据”这件事只有一个失效入口，避免各页面自己记刷新。
  */
 export function useOverview() {
-  return useQuery({
+  const query = useQuery({
     queryKey: ['overview'],
     queryFn: () => api.get<OverviewDto>('/overview'),
     staleTime: 15_000,
   })
+  // 以服务端时区为准做日期格式化，避免前后端对“今天”理解不一致
+  const tz = query.data?.timeZone
+  useEffect(() => {
+    if (tz) setAppTimeZone(tz)
+  }, [tz])
+  return query
 }
 
 export function useSettings() {
