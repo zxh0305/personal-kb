@@ -34,8 +34,17 @@ const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) =>
 
 function shutdown() {
   console.log('\n[zhiji] 正在关闭…')
-  handle.close()
-  server.close()
+  // 任何一步失败都不能阻止退出：端口必须释放，否则下次启动会 EADDRINUSE
+  try {
+    handle.close()
+  } catch (e) {
+    console.error('[zhiji] 关闭数据库连接时出错：', e)
+  }
+  try {
+    server.close()
+  } catch (e) {
+    console.error('[zhiji] 关闭 HTTP 服务时出错：', e)
+  }
   process.exit(0)
 }
 process.on('SIGINT', shutdown)
