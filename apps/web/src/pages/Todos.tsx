@@ -6,6 +6,7 @@ import type { TodoDto, TodoListDto, TodoListWithCount } from '@zhiji/shared'
 import { AppShell, NewMenu } from '@/components/AppShell'
 import { Dropdown, MenuItem, MenuDivider } from '@/components/Dropdown'
 import { Modal } from '@/components/Modal'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/States'
 import { ListPicker, QuickDuePicker, TodoRow } from '@/components/todo-ui'
 import { DueOnlyModal, EditTodoModal, QuickAddTodoModal, TodoListEditorModal } from '@/components/QuickAddTodo'
@@ -48,6 +49,7 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
   const [addOpen, setAddOpen] = useState(false)
   const [listOpen, setListOpen] = useState(false)
   const [deletingList, setDeletingList] = useState<TodoListWithCount | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<TodoDto | null>(null)
   const [editing, setEditing] = useState<TodoDto | null>(null)
   const [dueTarget, setDueTarget] = useState<TodoDto | null>(null)
 
@@ -333,7 +335,7 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
             onEdit={setEditing}
             onSetDue={setDueTarget}
             onMove={(id, listId) => move.mutate({ id, listId })}
-            onDelete={(id) => remove.mutate(id)}
+            onDelete={setPendingDelete}
             footer={
               view === 'done' && doneItems.length >= 3 ? (
                 <button className="text-[12px] text-ink-3 hover:text-brand" onClick={() => navigate('/todos?view=done')}>
@@ -354,7 +356,7 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
               onEdit={setEditing}
               onSetDue={setDueTarget}
               onMove={(id, listId) => move.mutate({ id, listId })}
-              onDelete={(id) => remove.mutate(id)}
+              onDelete={setPendingDelete}
             />
           )}
         </div>
@@ -392,6 +394,17 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
         </div>
       </section>
 
+      <ConfirmDialog
+        open={pendingDelete != null}
+        title="删除待办"
+        message={`确定删除「${pendingDelete?.title}」？删除后不可恢复。`}
+        busy={remove.isPending}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) remove.mutate(pendingDelete.id)
+          setPendingDelete(null)
+        }}
+      />
       <QuickAddTodoModal
         open={addOpen}
         lists={lists.data ?? []}
@@ -452,7 +465,7 @@ function Panel({
   onEdit: (t: TodoDto) => void
   onSetDue: (t: TodoDto) => void
   onMove: (id: string, listId: string) => void
-  onDelete: (id: string) => void
+  onDelete: (t: TodoDto) => void
   footer?: React.ReactNode
 }) {
   return (
@@ -476,9 +489,7 @@ function Panel({
                   onEdit={() => onEdit(t)}
                   onSetDue={() => onSetDue(t)}
                   onMove={(listId) => onMove(t.id, listId)}
-                  onDelete={() => {
-                    if (confirm(`删除「${t.title}」？`)) onDelete(t.id)
-                  }}
+                  onDelete={() => onDelete(t)}
                 />
               </li>
             ))}

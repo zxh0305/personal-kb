@@ -6,6 +6,7 @@ import { AppShell, NewMenu } from '@/components/AppShell'
 import { Dropdown, MenuItem, MenuDivider } from '@/components/Dropdown'
 import { EmptyState, ErrorBlock, SkeletonCards } from '@/components/States'
 import { Modal, Field } from '@/components/Modal'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SearchBox } from '@/components/todo-ui'
 import { useToast } from '@/components/Toast'
 import { api } from '@/lib/api'
@@ -31,6 +32,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
   const [editing, setEditing] = useState<NoteDto | null>(null)
   const [folderModal, setFolderModal] = useState(false)
   const [moveModal, setMoveModal] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState<{ kind: 'note' | 'folder'; id: string; name: string; parentId: string | null } | null>(null)
 
   // 搜索防抖
   const [debouncedQ, setDebouncedQ] = useState('')
@@ -77,6 +79,25 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
       invalidate()
     },
     onError: (e: Error) => toast.error(e.message),
+  })
+
+  const confirmDelete = useMutation({
+    mutationFn: (t: { kind: 'note' | 'folder'; id: string; parentId: string | null }) =>
+      api.del(t.kind === 'note' ? `/notes/${t.id}` : `/notes/folders/${t.id}`),
+    onSuccess: (_, t) => {
+      toast.success(t.kind === 'note' ? '笔记已删除' : '文件夹已删除')
+      if (t.kind === 'folder') {
+        // 正在被筛选的文件夹被删除时，回到「全部笔记」
+        if (folderId === t.id) setFolderId(undefined)
+        else if (t.parentId && folderId === t.parentId) setFolderId(t.parentId)
+      }
+      invalidate()
+      setPendingDelete(null)
+    },
+    onError: (e: Error) => {
+      toast.error(e.message)
+      setPendingDelete(null)
+    },
   })
 
   const openNew = () => {
@@ -142,15 +163,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
                   setFolderId(f.id)
                   setStarredOnly(false)
                 }}
-                onDelete={() => {
-                  if (confirm(`删除文件夹「${f.name}」？其中的笔记会变成“未分类”，不会丢失。`)) {
-                    api.del(`/notes/folders/${f.id}`).then(() => {
-                      toast.success('文件夹已删除')
-                      if (folderId === f.id) setFolderId(undefined)
-                      invalidate()
-                    })
-                  }
-                }}
+                onDelete={() => setPendingDelete({ kind: 'folder', id: f.id, name: f.name, parentId: null })}
               />
               {folders.data
                 ?.filter((c) => c.parentId === f.id)
@@ -166,15 +179,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
                       setFolderId(c.id)
                       setStarredOnly(false)
                     }}
-                    onDelete={() => {
-                      if (confirm(`删除子文件夹「${c.name}」？其中的笔记会变成“未分类”。`)) {
-                        api.del(`/notes/folders/${c.id}`).then(() => {
-                          toast.success('文件夹已删除')
-                          if (folderId === c.id) setFolderId(f.id)
-                          invalidate()
-                        })
-                      }
-                    }}
+                    onDelete={() => setPendingDelete({ kind: 'folder', id: c.id, name: c.name, parentId: f.id })}
                   />
                 ))}
             </div>
@@ -298,9 +303,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
                   note={n}
                   onOpen={() => setEditing(n)}
                   onStar={() => star.mutate(n)}
-                  onDelete={() => {
-                    if (confirm(`删除笔记「${n.title}」？`)) remove.mutate(n.id)
-                  }}
+                  onDelete={() => setPendingDelete({ kind: 'note', id: n.id, name: n.title, parentId: null })}
                 />
               ))}
               <button
@@ -336,6 +339,20 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
           setFolderModal(false)
           setFolderId(id)
           invalidate()
+        }}
+      />
+      <ConfirmDialog
+        open={pendingDelete != null}
+        title={pendingDelete?.kind === 'note' ? '删除笔记' : '删除文件夹'}
+        message={
+          pendingDelete?.kind === 'note'
+            ? `确定删除「${pendingDelete.name}」？删除后不可恢复。`
+            : `确定删除文件夹「${pendingDelete?.name}」？其中的笔记会变成“未分类”，不会丢失。`
+        }
+        busy={confirmDelete.isPending}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) confirmDelete.mutate(pendingDelete)
         }}
       />
       <BulkMoveModal

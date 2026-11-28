@@ -26,6 +26,7 @@ import { AppShell, NewMenu } from '@/components/AppShell'
 import { Dropdown, MenuItem, MenuDivider } from '@/components/Dropdown'
 import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/States'
 import { Modal, Field } from '@/components/Modal'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SearchBox } from '@/components/todo-ui'
 import { FileIcon } from '@/components/FileIcon'
 import { useToast } from '@/components/Toast'
@@ -53,6 +54,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   const [uploadOpen, setUploadOpen] = useState(query.get('upload') === '1')
   const [catModal, setCatModal] = useState(false)
   const [renaming, setRenaming] = useState<DocumentDto | null>(null)
+  const [pendingDoc, setPendingDoc] = useState<DocumentDto | null>(null)
 
   const [debouncedQ, setDebouncedQ] = useState('')
   useEffect(() => {
@@ -320,7 +322,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                             onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
                             onRename={() => setRenaming(d)}
                             onMove={(categoryId) => update.mutate({ id: d.id, patch: { categoryId } })}
-                            onDelete={() => remove.mutate(d.id)}
+                            onDelete={() => setPendingDoc(d)}
                           />
                         </td>
                       </tr>
@@ -343,7 +345,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                         onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
                         onRename={() => setRenaming(d)}
                         onMove={(categoryId) => update.mutate({ id: d.id, patch: { categoryId } })}
-                        onDelete={() => remove.mutate(d.id)}
+                        onDelete={() => setPendingDoc(d)}
                       />
                     </div>
                     <div className="relative z-10 line-clamp-2 text-[13.5px] font-medium group-hover:text-brand">{d.name}</div>
@@ -377,6 +379,17 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
         onCreated={() => {
           setCatModal(false)
           invalidate()
+        }}
+      />
+      <ConfirmDialog
+        open={pendingDoc != null}
+        title="删除文档"
+        message={`确定删除「${pendingDoc?.name}」？文件会一并从本地存储移除，删除后不可恢复。`}
+        busy={remove.isPending}
+        onCancel={() => setPendingDoc(null)}
+        onConfirm={() => {
+          if (pendingDoc) remove.mutate(pendingDoc.id)
+          setPendingDoc(null)
         }}
       />
       <RenameModal
@@ -510,7 +523,7 @@ function DocMenu({
             danger
             onClick={() => {
               close()
-              if (confirm(`删除「${doc.name}」？文件会一并从本地存储移除。`)) onDelete()
+              onDelete()
             }}
           >
             删除

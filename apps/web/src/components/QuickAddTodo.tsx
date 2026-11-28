@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import type { TodoCreateInput, TodoListDto, TodoUpdateInput } from '@zhiji/shared'
 import { Modal, Field } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { ListPicker, QuickDuePicker, quickDueOptions } from './todo-ui'
 import { fromDatetimeLocal, toDatetimeLocal } from '@/lib/format'
 import { api } from '@/lib/api'
@@ -160,6 +161,19 @@ export function QuickAddTodoModal({ open, lists, onClose, onCreated, onNeedList 
 }
 
 /** 编辑待办（标题/清单/优先级/时间/备注/完成状态） */
+function EditTodoConfirm({ open, title, busy, onCancel, onConfirm }: { open: boolean; title: string; busy: boolean; onCancel: () => void; onConfirm: () => void }) {
+  return (
+    <ConfirmDialog
+      open={open}
+      title="删除待办"
+      message={`确定删除「${title}」？删除后不可恢复。`}
+      busy={busy}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />
+  )
+}
+
 export function EditTodoModal({
   open,
   todo,
@@ -201,10 +215,12 @@ export function EditTodoModal({
     onError: (e: Error) => toast.error(e.message),
   })
 
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const del = useMutation({
     mutationFn: () => api.del(`/todos/${todo!.id}`),
     onSuccess: () => {
       toast.success('待办已删除')
+      setConfirmDelete(false)
       onSaved()
       onClose()
     },
@@ -219,12 +235,7 @@ export function EditTodoModal({
       busy={save.isPending || del.isPending}
       footer={
         <>
-          <button
-            className="btn btn-danger mr-auto"
-            onClick={() => {
-              if (confirm('确定删除这条待办？删除后不可恢复。')) del.mutate()
-            }}
-          >
+          <button className="btn btn-danger mr-auto" onClick={() => setConfirmDelete(true)}>
             删除
           </button>
           <button className="btn btn-ghost" onClick={onClose}>
@@ -291,6 +302,13 @@ export function EditTodoModal({
       <Field label="备注">
         <textarea className="input min-h-[64px] resize-y" value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} />
       </Field>
+      <EditTodoConfirm
+        open={confirmDelete}
+        title={todo?.title ?? ''}
+        busy={del.isPending}
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={() => del.mutate()}
+      />
     </Modal>
   )
 }
