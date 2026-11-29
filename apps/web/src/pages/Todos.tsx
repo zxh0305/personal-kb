@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { CheckSquare, Trash2 } from 'lucide-react'
+import { CheckSquare, Pencil, Trash2 } from 'lucide-react'
 import { addDays, formatDay, localDay, todayStr, weekdayIndex, type TodoDto } from '@zhiji/shared'
 import type { TodoListWithCount } from '@/lib/types'
 import { AppShell, NewMenu } from '@/components/AppShell'
@@ -10,6 +10,7 @@ import { TodoRow } from '@/components/todo-ui'
 import { DueOnlyModal, EditTodoModal, QuickAddTodoModal, TodoListEditorModal } from '@/components/QuickAddTodo'
 import { QuickAddBar } from '@/components/QuickAddBar'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { Modal, Field } from '@/components/Modal'
 import { useToast } from '@/components/Toast'
 import { api } from '@/lib/api'
 import { useInvalidate } from '@/lib/queries'
@@ -55,6 +56,7 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
   const [editing, setEditing] = useState<TodoDto | null>(null)
   const [dueTarget, setDueTarget] = useState<TodoDto | null>(null)
   const [deletingList, setDeletingList] = useState<TodoListWithCount | null>(null)
+  const [renamingList, setRenamingList] = useState<TodoListWithCount | null>(null)
   const [pendingDelete, setPendingDelete] = useState<TodoDto | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
@@ -434,6 +436,14 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
                 <span className="ml-1 text-ink-3">{l.openCount}</span>
               </button>
               <button
+                aria-label={`重命名清单 ${l.name}`}
+                title={`重命名「${l.name}」`}
+                className="rounded-full p-1 text-ink-3 opacity-60 transition-[opacity,color,background] hover:bg-raise hover:text-brand focus-visible:text-brand group-hover:opacity-100"
+                onClick={() => setRenamingList(l)}
+              >
+                <Pencil size={12} />
+              </button>
+              <button
                 aria-label={`删除清单 ${l.name}`}
                 title={`删除清单「${l.name}」`}
                 className="rounded-full p-1 text-ink-3 opacity-60 transition-[opacity,color,background] hover:bg-danger-soft hover:text-danger focus-visible:text-danger group-hover:opacity-100"
@@ -464,6 +474,14 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
         onConfirm={(moveTo) => {
           if (deletingList) delList.mutate({ id: deletingList.id, moveTo })
           setDeletingList(null)
+        }}
+      />
+      <RenameListModal
+        list={renamingList}
+        onClose={() => setRenamingList(null)}
+        onSaved={() => {
+          setRenamingList(null)
+          invalidate()
         }}
       />
       <QuickAddTodoModal open={addOpen} lists={lists.data ?? []} onClose={() => setAddOpen(false)} onCreated={() => invalidate()} />
@@ -507,6 +525,81 @@ function Panel({
       </div>
       {footer && <div className="border-t border-line px-4 py-2.5 text-center">{footer}</div>}
     </section>
+  )
+}
+
+/** 重命名 / 换色清单（API 早已支持 PATCH，此前没有入口） */
+function RenameListModal({
+  list,
+  onClose,
+  onSaved,
+}: {
+  list: TodoListWithCount | null
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const toast = useToast()
+  const [name, setName] = useState('')
+  const [color, setColor] = useState('#3f7dfb')
+  useEffect(() => {
+    if (list) {
+      setName(list.name)
+      setColor(list.color)
+    }
+  }, [list])
+
+  const save = useMutation({
+    mutationFn: () => api.patch(`/todos/lists/${list!.id}`, { name: name.trim(), color }),
+    onSuccess: () => {
+      toast.success('清单已更新')
+      onSaved()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  return (
+    <Modal
+      open={list != null}
+      title={list?.isInbox ? '收件箱设置' : '重命名清单'}
+      onClose={onClose}
+      busy={save.isPending}
+      width={380}
+      footer={
+        <>
+          <button className="btn btn-ghost" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={!name.trim() || save.isPending} onClick={() => save.mutate()}>
+            保存
+          </button>
+        </>
+      }
+    >
+      <Field label="清单名称">
+        <input
+          className="input"
+          autoFocus
+          maxLength={20}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && name.trim() && save.mutate()}
+          disabled={list?.isInbox}
+        />
+      </Field>
+      <Field label="颜色">
+        <div className="flex gap-2">
+          {['#3f7dfb', '#e0a020', '#12a37b', '#5f6b7d', '#7a63e8', '#d9534f'].map((c) => (
+            <button
+              key={c}
+              aria-label={`颜色 ${c}`}
+              onClick={() => setColor(c)}
+              className="flex h-7 w-7 items-center justify-center rounded-full transition-transform hover:scale-110"
+              style={{ background: c, boxShadow: color === c ? `0 0 0 2px var(--color-card), 0 0 0 4px ${c}` : undefined }}
+            />
+          ))}
+        </div>
+      </Field>
+    </Modal>
   )
 }
 

@@ -36,7 +36,7 @@ import { useToast } from '@/components/Toast'
 import { api, upload } from '@/lib/api'
 import { fmtBytes, fmtTime } from '@/lib/format'
 import { useInvalidate } from '@/lib/queries'
-import { Link } from '@/App'
+import { Link } from '@/lib/router'
 
 const SORT_LABEL: Record<DocSort, string> = {
   modified: '最近修改',
@@ -346,7 +346,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
             ))}
             <div className="my-2 h-px bg-line" />
             <TreeItem active={starredOnly} icon={<Star size={13} />} label="我的收藏" onClick={() => navigate('/library?filter=starred')} />
-            <div className="px-2.5 pt-2 pb-1 text-[10.5px] text-ink-3">回收站将在后续版本提供</div>
+            <TreeItem icon={<Trash2 size={13} />} label="回收站" onClick={() => navigate('/trash')} />
           </div>
 
           <div className="card p-3.5">

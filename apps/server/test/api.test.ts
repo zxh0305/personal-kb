@@ -4,7 +4,7 @@
  */
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDb } from '../src/db/index.ts'
@@ -209,13 +209,78 @@ test('知识库：MD 正文应用内编辑并自动留档，可恢复', async ()
   await call('DELETE', `/api/library/${docx.id}`)
 })
 
+test('知识库：回收站（软删列表 / 恢复 / 彻底删除 / 清空）', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
+  const mkDoc = async (name: string, content: string) => {
+    const f = new FormData()
+    f.append('file', new File([content], `${name}.md`, { type: 'text/markdown' }))
+    f.append('categoryId', cats[0].id)
+    return (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: f }))).json()).data as { id: string }
+  }
+  const a = await mkDoc('回收测试A', '内容A')
+  const b = await mkDoc('回收测试B', '内容B')
+  const note = (await call('POST', '/api/notes', { title: '回收测试笔记', content: '正文' })).json!.data as { id: string }
+
+  await call('DELETE', `/api/library/${a.id}`)
+  await call('DELETE', `/api/notes/${note.id}`)
+
+  const docTrash = (await call('GET', '/api/library/trash')).json!.data as { items: { id: string; kind: string; name: string }[] }
+  assert.ok(docTrash.items.some((i) => i.id === a.id && i.name === '回收测试A'), '回收站应列出已删文档')
+  const noteTrash = (await call('GET', '/api/notes/trash')).json!.data as { items: { id: string; kind: string; name: string }[] }
+  assert.ok(noteTrash.items.some((i) => i.id === note.id && i.name === '回收测试笔记'), '回收站应列出已删笔记')
+
+  // 恢复
+  assert.equal((await call('POST', `/api/library/${a.id}/restore`)).status, 200)
+  assert.equal((await call('GET', `/api/library/${a.id}`)).status, 200)
+  const docTrash2 = (await call('GET', '/api/library/trash')).json!.data as { items: { id: string }[] }
+  assert.ok(!docTrash2.items.some((i) => i.id === a.id))
+
+  // 彻底删除笔记
+  assert.equal((await call('DELETE', `/api/notes/${note.id}/purge`)).status, 200)
+  assert.equal((await call('GET', `/api/notes/${note.id}`)).status, 404)
+
+  // 清空文档回收站（B 已删除后）
+  await call('DELETE', `/api/library/${b.id}`)
+  const emptied = (await call('POST', '/api/library/trash/empty')).json!.data as { purged: number }
+  assert.ok(emptied.purged >= 1)
+  assert.equal((await call('GET', `/api/library/${b.id}`)).status, 404, '清空后彻底删除')
+  const docTrash3 = (await call('GET', '/api/library/trash')).json!.data as { items: { id: string }[] }
+  assert.ok(!docTrash3.items.some((i) => i.id === b.id))
+  assert.ok(!existsSync(join(dir, 'docs', `${b.id}.md`)), '清空应移除文件本体')
+
+  // 清理：恢复过的 A 彻底删除
+  await call('DELETE', `/api/library/${a.id}`)
+  await call('DELETE', `/api/library/${a.id}/purge`)
+  assert.ok(!existsSync(join(dir, 'docs', `${a.id}.md`)), 'purge 应移除文件本体')
+})
+
+test('全局搜索：md 文档内容命中并返回片段', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
+  const marker = `内容独有词_${Date.now()}`
+  const f = new FormData()
+  f.append('file', new File([`# 片段测试\n\n第一段提到 ${marker} 的正文。\n\n第二段。`], `片段测试${Date.now()}.md`, { type: 'text/markdown' }))
+  f.append('categoryId', cats[0].id)
+  const doc = (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: f }))).json()).data as { id: string }
+
+  const res = (await call('GET', `/api/search?q=${encodeURIComponent(marker)}`)).json!.data as {
+    documents: { id: string; name: string; snippet?: string }[]
+  }
+  const hit = res.documents.find((d) => d.id === doc.id)
+  assert.ok(hit, '内容命中的文档应出现在搜索结果')
+  assert.equal(hit!.name.startsWith('片段测试'), true)
+  assert.ok((hit!.snippet ?? '').includes(marker), '应返回命中片段')
+
+  await call('DELETE', `/api/library/${doc.id}`)
+  await call('DELETE', `/api/library/${doc.id}/purge`)
+})
+
 test('知识库：Word 编辑稿自动导入、可编辑、可导出 Word（mai_portal 模式）', async () => {
   // 用 md2docx 生成一份真实 docx（标题+段落+表格），保证 mammoth 能解析
   const { md2docx } = await import('../src/lib/md2docx.ts')
   const docxBytes = await md2docx('# 季度报告\n\n第一段内容\n\n| A | B |\n| --- | --- |\n| 1 | 2 |')
   const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
   const form = new FormData()
-  form.append('file', new File([docxBytes], '季度报告.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))
+  form.append('file', new File([new Uint8Array(docxBytes)], '季度报告.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))
   form.append('categoryId', cats[0].id)
   const doc = (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))).json()).data as { id: string }
 
@@ -251,7 +316,7 @@ test('知识库：Word 编辑稿自动导入、可编辑、可导出 Word（mai_
   // 替换文件后编辑稿作废，重新从新文件导入
   const form2 = new FormData()
   const fresh = await md2docx('# 全新的第二版')
-  form2.append('file', new File([fresh], '季度报告.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))
+  form2.append('file', new File([new Uint8Array(fresh)], '季度报告.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))
   const rep = await app.fetch(new Request(`http://127.0.0.1/api/library/${doc.id}/replace`, { method: 'POST', body: form2 }))
   assert.equal(rep.status, 200)
   const draft3 = (await call('GET', `/api/library/${doc.id}/draft`)).json!.data as { content: string; generated: boolean }

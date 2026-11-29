@@ -8,6 +8,7 @@ import {
   NoteUpdateInput,
   type NoteDto,
   type NoteFolderDto,
+  type TrashItemDto,
 } from '@zhiji/shared'
 import type { Client } from '@libsql/client'
 import { z } from 'zod'
@@ -194,6 +195,44 @@ export function noteRoutes(db: Client) {
       [...args, q.limit, q.offset],
     )
     return ok(c, { items: rows.rows.map(toNote), total: Number(totalRow.rows[0].n) })
+  })
+
+  /* ---------- 回收站（在 /:id 之前注册，避免 'trash' 被当成笔记 id） ---------- */
+
+  app.get('/trash', async (c) => {
+    const rows = await db.execute(
+      `SELECT n.id, n.title, n.category, n.folder_id, f.name AS folder_name,
+              LENGTH(n.content) AS content_len, n.deleted_at, n.updated_at
+       FROM notes n
+       LEFT JOIN note_folders f ON f.id = n.folder_id AND f.deleted_at IS NULL
+       WHERE n.deleted_at IS NOT NULL
+       ORDER BY n.deleted_at DESC LIMIT 200`,
+    )
+    return ok(c, {
+      items: rows.rows.map((row): TrashItemDto => ({
+        id: String(row.id),
+        kind: 'note',
+        name: String(row.title),
+        location: row.folder_name == null ? String(row.category) : String(row.folder_name),
+        sizeBytes: Number(row.content_len ?? 0),
+        deletedAt: Number(row.deleted_at),
+        updatedAt: Number(row.updated_at),
+      })),
+    })
+  })
+
+  /** 彻底删除单个笔记记录（不可恢复） */
+  app.delete('/:id/purge', async (c) => {
+    const id = c.req.param('id')
+    const r = await db.execute('DELETE FROM notes WHERE id = ? AND deleted_at IS NOT NULL', [id])
+    if (r.rowsAffected === 0) throw notFound('回收站中的笔记')
+    return ok(c, { purged: true })
+  })
+
+  /** 清空回收站 */
+  app.post('/trash/empty', async (c) => {
+    const r = await db.execute('DELETE FROM notes WHERE deleted_at IS NOT NULL')
+    return ok(c, { purged: r.rowsAffected })
   })
 
   app.get('/:id', async (c) => {

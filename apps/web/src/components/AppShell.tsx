@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { getThemePref, setThemePref } from '@/lib/theme'
+import { Link } from '@/lib/router'
 import {
   ArrowRight,
   BookOpen,
@@ -16,13 +17,14 @@ import {
   Settings2,
   Sparkles,
   Star,
+  Trash2,
   X,
 } from 'lucide-react'
 import { useOverview, useSettings } from '@/lib/queries'
 import { fmtBytes } from '@/lib/format'
 import { GlobalSearch } from './GlobalSearch'
 
-export type NavKey = 'home' | 'todos' | 'notes' | 'library' | 'starred' | 'sync' | 'settings'
+export type NavKey = 'home' | 'todos' | 'notes' | 'library' | 'starred' | 'trash' | 'sync' | 'settings'
 
 const NAV: { key: NavKey; label: string; icon: typeof Home; href: string; countKey?: 'todos' | 'notes' }[] = [
   { key: 'home', label: '首页', icon: Home, href: '/' },
@@ -150,6 +152,7 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
           <NavSection>知识库</NavSection>
           <NavItem href="/library" icon={<LayoutGrid size={16} strokeWidth={1.9} />} label="全部文档" active={active === 'library'} count={counts?.documents} />
           <NavItem href="/library?filter=starred" icon={<Star size={16} strokeWidth={1.9} />} label="收藏" active={active === 'starred'} />
+          <NavItem href="/trash" icon={<Trash2 size={16} strokeWidth={1.9} />} label="回收站" active={active === 'trash'} />
 
           <NavSection>系统</NavSection>
           <NavItem href="/sync" icon={<RefreshCw size={16} strokeWidth={1.9} />} label="同步设置" active={active === 'sync'} />
@@ -256,8 +259,8 @@ function NavItem({
   count?: number
 }) {
   return (
-    <a
-      href={href}
+    <Link
+      to={href}
       aria-current={active ? 'page' : undefined}
       className={`group relative flex items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13.5px] transition-colors ${
         active ? 'bg-brand-soft font-semibold text-brand' : 'text-ink-2 hover:bg-raise hover:text-ink'
@@ -274,7 +277,7 @@ function NavItem({
           {count}
         </span>
       )}
-    </a>
+    </Link>
   )
 }
 

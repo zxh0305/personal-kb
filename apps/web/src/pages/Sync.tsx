@@ -6,7 +6,7 @@ import { useToast } from '@/components/Toast'
 import { api } from '@/lib/api'
 import { fmtBytes } from '@/lib/format'
 import { useInvalidate, useOverview, useSettings } from '@/lib/queries'
-import { Link } from '@/App'
+import { Link } from '@/lib/router'
 
 const TABS = [
   { key: 'local', label: '本地存储', icon: HardDrive },

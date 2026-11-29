@@ -49,6 +49,8 @@ export function useInvalidate() {
       qc.invalidateQueries({ queryKey: ['doc-categories'] }),
       qc.invalidateQueries({ queryKey: ['doc'] }),
       qc.invalidateQueries({ queryKey: ['doc-versions'] }),
+      qc.invalidateQueries({ queryKey: ['doc-trash'] }),
+      qc.invalidateQueries({ queryKey: ['note-trash'] }),
       qc.invalidateQueries({ queryKey: ['search'] }),
     ])
 }

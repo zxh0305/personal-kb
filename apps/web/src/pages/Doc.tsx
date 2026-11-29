@@ -32,7 +32,7 @@ import { prepareMarkdown } from '@/lib/md-prepare'
 import { slidesToOutline, parseOutline } from '@/lib/outline'
 import { outlineToPptxBlob } from '@/lib/pptxgen'
 import { useInvalidate } from '@/lib/queries'
-import { Link } from '@/App'
+import { Link } from '@/lib/router'
 
 interface TocItem {
   id: string
@@ -484,6 +484,14 @@ function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number
   const [scale, setScale] = useState(1)
   const [rendering, setRendering] = useState(true)
   const [present, setPresent] = useState(false)
+  /** 跳页输入框（跟随当前页；回车或失焦提交） */
+  const [jump, setJump] = useState('1')
+  useEffect(() => setJump(String(page)), [page])
+  const commitJump = () => {
+    const n = Math.max(1, Math.min(pages || 1, Number(jump) || page))
+    setPage(n)
+    setJump(String(n))
+  }
   const pdfRef = useRef<{ getPage: (n: number) => Promise<any>; numPages: number } | null>(null)
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null)
 
@@ -575,8 +583,16 @@ function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number
           <button className="flex items-center gap-1 hover:text-brand disabled:opacity-40" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>
             <ChevronLeft size={13} /> 上一页
           </button>
-          <span className="tabular-nums">
-            <b className="text-ink">{page}</b> / {pages || '–'}
+          <span className="flex items-center gap-1 tabular-nums">
+            <input
+              value={jump}
+              onChange={(e) => setJump(e.target.value.replace(/\D/g, ''))}
+              onBlur={commitJump}
+              onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+              className="w-9 rounded-md border border-line bg-transparent px-1 py-0.5 text-center text-[12px] text-ink outline-none focus:border-brand"
+              aria-label="跳转到指定页"
+            />
+            / {pages || '–'}
           </span>
           <button className="flex items-center gap-1 hover:text-brand disabled:opacity-40" onClick={() => setPage((p) => Math.min(pages, p + 1))} disabled={page >= pages}>
             下一页 <ChevronRight size={13} />

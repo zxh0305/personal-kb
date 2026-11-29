@@ -13,6 +13,7 @@ import {
   type DocExt,
   type DocVersionDto,
   type DocumentDto,
+  type TrashItemDto,
 } from '@zhiji/shared'
 import type { Client } from '@libsql/client'
 import { createReadStream, mkdirSync, statSync, writeFileSync } from 'node:fs'
@@ -392,6 +393,56 @@ export function docRoutes(db: Client, docsDir: string) {
       q.offset,
     ])
     return ok(c, { items: rows.rows.map(toDoc), total: Number(total.rows[0].n) })
+  })
+
+  /* ---------- 回收站（在 /:id 之前注册，避免 'trash' 被当成文档 id） ---------- */
+
+  app.get('/trash', async (c) => {
+    const rows = await db.execute(
+      `SELECT d.id, d.name, d.ext, d.size_bytes, d.deleted_at, d.updated_at,
+              c.name AS cat_name, p.name AS parent_name
+       FROM documents d
+       JOIN doc_categories c ON c.id = d.category_id
+       LEFT JOIN doc_categories p ON p.id = c.parent_id
+       WHERE d.deleted_at IS NOT NULL
+       ORDER BY d.deleted_at DESC LIMIT 200`,
+    )
+    return ok(c, {
+      items: rows.rows.map((row): TrashItemDto => ({
+        id: String(row.id),
+        kind: 'doc',
+        name: String(row.name),
+        location: row.parent_name == null ? String(row.cat_name) : `${row.parent_name} / ${String(row.cat_name)}`,
+        ext: String(row.ext),
+        sizeBytes: Number(row.size_bytes),
+        deletedAt: Number(row.deleted_at),
+        updatedAt: Number(row.updated_at),
+      })),
+    })
+  })
+
+  /** 彻底删除单个：移除文件本体、版本、编辑稿，并删除记录（不可恢复） */
+  app.delete('/:id/purge', async (c) => {
+    const id = c.req.param('id')
+    const r = await db.execute('SELECT id, storage_key FROM documents WHERE id = ? AND deleted_at IS NOT NULL', [id])
+    if (!r.rows.length) throw notFound('回收站中的文档')
+    const key = String(r.rows[0].storage_key ?? '')
+    if (key && !key.includes('/') && !key.includes('..')) await unlink(join(docsDir, key)).catch(() => {})
+    await purgeVersions(id)
+    await db.execute('DELETE FROM documents WHERE id = ?', [id])
+    return ok(c, { purged: true })
+  })
+
+  /** 清空回收站：物理删除全部软删除文档及其文件 */
+  app.post('/trash/empty', async (c) => {
+    const rows = (await db.execute('SELECT id, storage_key FROM documents WHERE deleted_at IS NOT NULL')).rows
+    for (const row of rows) {
+      const key = String(row.storage_key ?? '')
+      if (key && !key.includes('/') && !key.includes('..')) await unlink(join(docsDir, key)).catch(() => {})
+      await purgeVersions(String(row.id))
+      await db.execute('DELETE FROM documents WHERE id = ?', [String(row.id)])
+    }
+    return ok(c, { purged: rows.length })
   })
 
   app.get('/:id', async (c) => {

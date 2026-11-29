@@ -13,7 +13,7 @@ import { FileIcon } from '@/components/FileIcon'
 import { fmtBytes, fmtSizeLong, fmtTime } from '@/lib/format'
 import { useInvalidate } from '@/lib/queries'
 import { useToast } from '@/components/Toast'
-import { Link } from '@/App'
+import { Link } from '@/lib/router'
 
 const CAT_TONE = ['bg-plum-soft text-plum', 'bg-brand-soft text-brand', 'bg-ok-soft text-ok', 'bg-warn-soft text-warn']
 

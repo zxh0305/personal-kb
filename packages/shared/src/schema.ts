@@ -252,6 +252,24 @@ export interface DocVersionDto {
   createdAt: Millis
 }
 
+/** 全局搜索里文档内容的命中片段（仅 md / txt 内容搜索） */
+export interface DocumentDtoWithSnippet extends DocumentDto {
+  snippet?: string
+}
+
+/** 回收站条目（文档 / 笔记的软删除记录） */
+export interface TrashItemDto {
+  id: string
+  kind: 'doc' | 'note'
+  name: string
+  /** 所属分类路径 / 文件夹名，未归类时为空串 */
+  location: string
+  ext?: string
+  sizeBytes?: number
+  deletedAt: Millis
+  updatedAt: Millis
+}
+
 /* ---------- 统计 / 首页 ---------- */
 
 export interface Counts {
@@ -288,7 +306,7 @@ export interface SearchResults {
   q: string
   todos: TodoDto[]
   notes: NoteDto[]
-  documents: DocumentDto[]
+  documents: DocumentDtoWithSnippet[]
 }
 
 /* ---------- 设置 ---------- */

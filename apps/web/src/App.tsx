@@ -1,86 +1,35 @@
-import { useState, useEffect } from 'react'
-import { HomePage } from './pages/Home'
-import { TodosPage } from './pages/Todos'
-import { NotesPage } from './pages/Notes'
-import { LibraryPage } from './pages/Library'
-import { DocPage } from './pages/Doc'
-import { SyncPage } from './pages/Sync'
-import { SettingsPage } from './pages/Settings'
+import { lazy, Suspense, useEffect } from 'react'
+import { useRoute } from '@/lib/router'
 
-/**
- * 轻量路由：不引入路由库。
- * 用 History API + 自定义事件，够用且启动快；页面状态由 TanStack Query 管理。
- */
-export function useRoute(): { path: string; navigate: (to: string, opts?: { replace?: boolean }) => void; query: URLSearchParams } {
-  const read = () => window.location.pathname + window.location.search
-  const [route, setRoute] = useState(read)
-
-  useEffect(() => {
-    const onPop = () => setRoute(read())
-    const onNav = () => setRoute(read())
-    window.addEventListener('popstate', onPop)
-    window.addEventListener('zhiji:navigate', onNav)
-    return () => {
-      window.removeEventListener('popstate', onPop)
-      window.removeEventListener('zhiji:navigate', onNav)
-    }
-  }, [])
-
-  const url = new URL(route, 'http://local')
-  return {
-    path: url.pathname,
-    query: url.searchParams,
-    navigate: (to, opts) => {
-      const [p, s] = to.split('?')
-      const samePath = p === location.pathname
-      window.history[opts?.replace ? 'replaceState' : 'pushState']({}, '', s ? `${p}?${s}` : p)
-      window.dispatchEvent(new Event('zhiji:navigate'))
-      if (!samePath) window.scrollTo({ top: 0 })
-    },
-  }
-}
-
-/** 应用内跳转链接：保留浏览器“新标签打开”等原生行为 */
-export function Link({
-  to,
-  children,
-  className,
-  onClick,
-  ...rest
-}: {
-  to: string
-  children: React.ReactNode
-  className?: string
-  onClick?: () => void
-} & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, 'href' | 'onClick'>) {
-  return (
-    <a
-      href={to}
-      className={className}
-      onClick={(e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
-        e.preventDefault()
-        onClick?.()
-        // 只有路径变化时才回到顶部（同一路由内的 hash / 查询变化不应跳走）
-        const samePath = to.split('?')[0] === location.pathname
-        window.history.pushState({}, '', to)
-        window.dispatchEvent(new Event('zhiji:navigate'))
-        if (!samePath) window.scrollTo({ top: 0 })
-      }}
-      {...rest}
-    >
-      {children}
-    </a>
-  )
-}
+// 页面全部懒加载：首屏只带 AppShell + 首页，其余按需拉取（pdf/docx/pptxgenjs 本来就是独立 chunk）
+const HomePage = lazy(() => import('./pages/Home').then((m) => ({ default: m.HomePage })))
+const TodosPage = lazy(() => import('./pages/Todos').then((m) => ({ default: m.TodosPage })))
+const NotesPage = lazy(() => import('./pages/Notes').then((m) => ({ default: m.NotesPage })))
+const LibraryPage = lazy(() => import('./pages/Library').then((m) => ({ default: m.LibraryPage })))
+const DocPage = lazy(() => import('./pages/Doc').then((m) => ({ default: m.DocPage })))
+const SyncPage = lazy(() => import('./pages/Sync').then((m) => ({ default: m.SyncPage })))
+const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })))
+const TrashPage = lazy(() => import('./pages/Trash').then((m) => ({ default: m.TrashPage })))
 
 const TITLES: Record<string, string> = {
   '/': '知记',
   '/todos': '待办 · 知记',
   '/notes': '笔记 · 知记',
   '/library': '知识库 · 知记',
+  '/trash': '回收站 · 知记',
   '/sync': '同步设置 · 知记',
   '/settings': '偏好设置 · 知记',
+}
+
+function PageFallback() {
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center">
+      <div className="flex flex-col items-center gap-3 text-ink-3">
+        <div className="h-7 w-7 animate-spin rounded-full border-2 border-line border-t-brand" />
+        <span className="text-[12.5px]">加载中…</span>
+      </div>
+    </div>
+  )
 }
 
 export function App() {
@@ -90,20 +39,25 @@ export function App() {
     document.title = path.startsWith('/docs/') ? '阅读 · 知记' : (TITLES[path] ?? '知记')
   }, [path])
 
-  if (path === '/' || path === '') return <HomePage navigate={navigate} />
-  if (path === '/todos') return <TodosPage navigate={navigate} query={query} />
-  if (path === '/notes') return <NotesPage navigate={navigate} query={query} />
-  if (path === '/library') return <LibraryPage navigate={navigate} query={query} />
-  if (path.startsWith('/docs/')) return <DocPage id={path.slice('/docs/'.length)} navigate={navigate} />
-  if (path === '/sync') return <SyncPage navigate={navigate} />
-  if (path === '/settings') return <SettingsPage navigate={navigate} />
-  return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-ink-2">
-      <div className="text-[40px] font-bold text-[#dfe4ec]">404</div>
-      <p className="text-sm">页面不存在</p>
-      <button className="btn btn-ghost" onClick={() => navigate('/')}>
-        回到首页
-      </button>
-    </div>
-  )
+  const page = (() => {
+    if (path === '/' || path === '') return <HomePage navigate={navigate} />
+    if (path === '/todos') return <TodosPage navigate={navigate} query={query} />
+    if (path === '/notes') return <NotesPage navigate={navigate} query={query} />
+    if (path === '/library') return <LibraryPage navigate={navigate} query={query} />
+    if (path.startsWith('/docs/')) return <DocPage id={path.slice('/docs/'.length)} navigate={navigate} />
+    if (path === '/trash') return <TrashPage navigate={navigate} />
+    if (path === '/sync') return <SyncPage navigate={navigate} />
+    if (path === '/settings') return <SettingsPage navigate={navigate} />
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-ink-2">
+        <div className="text-[40px] font-bold text-[#dfe4ec]">404</div>
+        <p className="text-sm">页面不存在</p>
+        <button className="btn btn-ghost" onClick={() => navigate('/')}>
+          回到首页
+        </button>
+      </div>
+    )
+  })()
+
+  return <Suspense fallback={<PageFallback />}>{page}</Suspense>
 }

@@ -1,11 +1,14 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   APP_TZ,
   startOfWeek,
   PAGE_SIZES,
   SettingsPatch,
   startOfDayOf,
+  type DocumentDtoWithSnippet,
   type OverviewDto,
   type SearchResults,
   type Settings,
@@ -163,9 +166,36 @@ export function appRoutes(db: Client, dataDir: string) {
 
   /* ---------- 全局搜索 ---------- */
 
+  /** 命中片段：关键词前后各截一段，收拢空白 */
+  function snippetOf(content: string, idx: number, q: string): string {
+    const start = Math.max(0, idx - 30)
+    const end = Math.min(content.length, idx + q.length + 50)
+    const raw = content.slice(start, end).replace(/\s+/g, ' ').trim()
+    return `${start > 0 ? '…' : ''}${raw}${end < content.length ? '…' : ''}`
+  }
+
+  function toSearchDoc(row: Record<string, unknown>): DocumentDtoWithSnippet {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      categoryId: String(row.category_id),
+      categoryPath:
+        row.parent_name == null ? String(row.cat_name) : `${row.parent_name} / ${String(row.cat_name)}`,
+      ext: String(row.ext) as never,
+      mime: String(row.mime),
+      sizeBytes: Number(row.size_bytes),
+      pageCount: row.page_count == null ? null : Number(row.page_count),
+      starred: Number(row.starred) === 1,
+      lastViewedAt: row.last_viewed_at == null ? null : Number(row.last_viewed_at),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    }
+  }
+
   app.get('/search', async (c) => {
     const { q } = parse(z.object({ q: z.string().trim().min(1).max(100) }), c.req.query())
     const like = `%${q}%`
+    const ql = q.toLowerCase()
 
     const todos = await db.execute(
       `SELECT t.id, t.title, t.note, t.list_id, l.name AS list_name, t.priority, t.due_at,
@@ -191,6 +221,35 @@ export function appRoutes(db: Client, dataDir: string) {
       [like],
     )
 
+    // 文档内容搜索：md / txt 直接读文件匹配（个人知识库规模下开销可接受）。
+    // 名字命中的补充片段；内容命中的名字未收录时补进结果（总数上限 12）。
+    const docsDir = join(dataDir, 'docs')
+    const snippetMap = new Map<string, string>()
+    const extraRows: Record<string, unknown>[] = []
+    const matchedByName = new Set(docs.rows.map((r) => String(r.id)))
+    const contentRows = await db.execute(
+      `SELECT d.*, c.name AS cat_name, p.name AS parent_name FROM documents d
+       JOIN doc_categories c ON c.id = d.category_id
+       LEFT JOIN doc_categories p ON p.id = c.parent_id
+       WHERE d.deleted_at IS NULL AND d.ext IN ('md', 'txt')
+       ORDER BY d.updated_at DESC LIMIT 300`,
+    )
+    for (const row of contentRows.rows) {
+      const id = String(row.id)
+      const key = String(row.storage_key ?? '')
+      if (!key || key.includes('/') || key.includes('..')) continue
+      let content: string
+      try {
+        content = await readFile(join(docsDir, key), 'utf8')
+      } catch {
+        continue
+      }
+      const idx = content.toLowerCase().indexOf(ql)
+      if (idx === -1) continue
+      snippetMap.set(id, snippetOf(content, idx, q))
+      if (!matchedByName.has(id) && docs.rows.length + extraRows.length < 12) extraRows.push(row)
+    }
+
     const data: SearchResults = {
       q,
       todos: todos.rows.map(toTodo),
@@ -205,21 +264,11 @@ export function appRoutes(db: Client, dataDir: string) {
         createdAt: Number(row.created_at),
         updatedAt: Number(row.updated_at),
       })),
-      documents: docs.rows.map((row) => ({
-        id: String(row.id),
-        name: String(row.name),
-        categoryId: String(row.category_id),
-        categoryPath:
-          row.parent_name == null ? String(row.cat_name) : `${row.parent_name} / ${String(row.cat_name)}`,
-        ext: String(row.ext) as never,
-        mime: String(row.mime),
-        sizeBytes: Number(row.size_bytes),
-        pageCount: row.page_count == null ? null : Number(row.page_count),
-        starred: Number(row.starred) === 1,
-        lastViewedAt: row.last_viewed_at == null ? null : Number(row.last_viewed_at),
-        createdAt: Number(row.created_at),
-        updatedAt: Number(row.updated_at),
-      })),
+      documents: [...docs.rows, ...extraRows].map((row) => {
+        const dto = toSearchDoc(row)
+        const snippet = snippetMap.get(dto.id)
+        return snippet ? { ...dto, snippet } : dto
+      }),
     }
     return ok(c, data)
   })

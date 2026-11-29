@@ -82,7 +82,8 @@ export function GlobalSearch() {
       ? [
           ...data.todos.map((t) => ({ kind: 'todo' as const, id: t.id, title: t.title, meta: t.listName, href: `/todos?focus=${t.id}` })),
           ...data.notes.map((n) => ({ kind: 'note' as const, id: n.id, title: n.title, meta: `${n.category}${n.folderName ? ' · ' + n.folderName : ''}`, href: `/notes?note=${n.id}` })),
-          ...data.documents.map((d) => ({ kind: 'doc' as const, id: d.id, title: d.name, meta: d.categoryPath, href: `/docs/${d.id}` })),
+          // 内容命中的文档显示命中片段（md / txt 全文搜索），其余显示分类
+          ...data.documents.map((d) => ({ kind: 'doc' as const, id: d.id, title: d.name, meta: d.snippet ?? d.categoryPath, href: `/docs/${d.id}` })),
         ]
       : []
     return [...matchedActions.map((a) => ({ ...a, href: '' })), ...results]
