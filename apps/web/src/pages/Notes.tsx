@@ -667,7 +667,8 @@ export function NoteEditorModal({
       title={note ? '编辑笔记' : '写一条笔记'}
       onClose={onClose}
       busy={save.isPending}
-      width={720}
+      width={920}
+      variant="drawer"
       footer={
         <>
           <span className="mr-auto self-center text-[11.5px] text-ink-3">
@@ -682,9 +683,10 @@ export function NoteEditorModal({
         </>
       }
     >
+      <div className="flex min-h-0 flex-1 flex-col px-6 pb-4 pt-5">
       <input
         ref={titleRef}
-        className="w-full border-0 border-b border-line bg-transparent pb-2.5 text-[18px] font-semibold outline-none placeholder:text-ink-3 focus:border-brand"
+        className="w-full border-0 border-b border-line bg-transparent pb-2.5 text-[20px] font-semibold outline-none placeholder:text-ink-3 focus:border-brand"
         placeholder="给这条笔记起个标题"
         value={title}
         maxLength={120}
@@ -796,7 +798,7 @@ export function NoteEditorModal({
         </div>
       )}
       {preview ? (
-        <div className="min-h-[280px] max-h-[52vh] overflow-y-auto rounded-xl border border-line bg-sunken p-4">
+        <div className="mt-3 min-h-0 flex-1 overflow-y-auto rounded-xl border border-line bg-sunken p-5 scrollbar-thin">
           <div
             className="md-body text-[13.5px] leading-[1.75] text-ink"
             dangerouslySetInnerHTML={{ __html: renderMarkdown(content || '（暂无内容）') }}
@@ -811,7 +813,7 @@ export function NoteEditorModal({
         </div>
       ) : (
         <textarea
-          className="min-h-[280px] max-h-[52vh] w-full resize-y rounded-xl border border-line bg-sunken p-4 text-[13.5px] leading-relaxed outline-none focus:border-brand focus:bg-card"
+          className="mt-3 min-h-0 flex-1 w-full resize-none rounded-xl border border-line bg-sunken p-5 text-[14px] leading-[1.9] outline-none focus:border-brand focus:bg-card scrollbar-thin"
           placeholder="记录你的想法、摘录或待整理的内容……&#10;&#10;支持 Markdown：# 标题、**粗体**、- 列表、`代码`"
           value={content}
           onChange={(e) => setContent(e.target.value)}
@@ -825,7 +827,7 @@ export function NoteEditorModal({
       )}
 
       {note && (
-        <div className="mt-4 border-t border-line pt-3">
+        <div className="mt-4 shrink-0 border-t border-line pt-3">
           <h4 className="mb-1.5 text-[11.5px] tracking-[0.4px] text-ink-3">反向链接</h4>
           {backlinks.data && backlinks.data.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
@@ -847,6 +849,7 @@ export function NoteEditorModal({
           )}
         </div>
       )}
+      </div>
     </Modal>
   )
 }

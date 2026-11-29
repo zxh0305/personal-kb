@@ -369,3 +369,23 @@
   --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.5);
   --shadow-hover: 0 2px 4px rgba(0, 0, 0, 0.3), 0 14px 30px rgba(0, 0, 0, 0.45);
 }
+
+/* AI 回答里的来源引用上标 */
+.md-body sup.zj-cite {
+  margin: 0 1px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--color-brand-soft, #e8f0ff);
+  color: var(--color-brand, #3f7dfb);
+  font-size: 10.5px;
+  font-weight: 600;
+  vertical-align: super;
+  line-height: 0;
+  cursor: default;
+}
+
+@keyframes drawer-in {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+.drawer-in { animation: drawer-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }

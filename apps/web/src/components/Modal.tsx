@@ -11,9 +11,14 @@ interface ModalProps {
   width?: number
   /** 提交中状态：禁用关闭按钮与 Esc */
   busy?: boolean
+  /**
+   * drawer：从右侧滑入的全高面板，适合长文编辑（宽度上限 920，小屏占满）；
+   * 默认 center：居中对话框。
+   */
+  variant?: 'center' | 'drawer'
 }
 
-export function Modal({ open, title, onClose, children, footer, width = 460, busy }: ModalProps) {
+export function Modal({ open, title, onClose, children, footer, width = 460, busy, variant = 'center' }: ModalProps) {
   const panelRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -49,6 +54,41 @@ export function Modal({ open, title, onClose, children, footer, width = 460, bus
   }, [open, onClose, busy])
 
   if (!open) return null
+
+  if (variant === 'drawer') {
+    return (
+      <div
+        className="fixed inset-0 z-[100] bg-[rgb(20_28_44/0.28)]"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget && !busy) onClose()
+        }}
+      >
+        <div
+          ref={panelRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          className="drawer-in fixed inset-y-0 right-0 flex w-full flex-col border-l border-edge bg-card shadow-[-18px_0_50px_rgb(20_30_50/0.22)]"
+          style={{ maxWidth: width }}
+        >
+          <div className="flex shrink-0 items-center justify-between border-b border-line px-6 py-3.5">
+            <h3 className="text-[15px] font-semibold">{title}</h3>
+            <button
+              className="rounded-md p-1 text-ink-3 hover:bg-raise hover:text-ink disabled:opacity-40"
+              onClick={onClose}
+              disabled={busy}
+              aria-label="关闭"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+          {footer && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-line px-6 py-3">{footer}</div>}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-[rgb(20_28_44/0.34)] p-4"

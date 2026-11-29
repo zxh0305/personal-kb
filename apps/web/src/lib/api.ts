@@ -76,3 +76,47 @@ export const api = {
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   del: <T>(path: string) => request<T>('DELETE', path),
 }
+
+/**
+ * 消费服务端的 SSE 流（POST + JSON body，所以不能用原生 EventSource）。
+ * 逐事件回调；返回 abort 函数用于用户停止生成。
+ */
+export async function streamSse<T>(path: string, body: unknown, onEvent: (ev: T) => void, signal?: AbortSignal): Promise<void> {
+  const res = await fetch(`/api${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  // 非流式错误（配置缺失 / 校验失败）：按普通 JSON 错误抛出
+  if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    const text = await res.text()
+    let payload: ApiResult<unknown> | null = null
+    try {
+      payload = JSON.parse(text) as ApiResult<unknown>
+    } catch {}
+    const err = payload && !payload.ok ? payload.error : null
+    throw new ApiClientError(err?.code ?? 'INTERNAL', err?.message ?? `请求失败（${res.status}）`, res.status)
+  }
+  const reader = res.body!.getReader()
+  const decoder = new TextDecoder()
+  let pending = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    pending += decoder.decode(value, { stream: true })
+    let idx: number
+    while ((idx = pending.indexOf('\n\n')) !== -1) {
+      const block = pending.slice(0, idx)
+      pending = pending.slice(idx + 2)
+      for (const line of block.split('\n')) {
+        if (!line.startsWith('data:')) continue
+        const data = line.slice(5).trim()
+        if (!data) continue
+        try {
+          onEvent(JSON.parse(data) as T)
+        } catch {}
+      }
+    }
+  }
+}

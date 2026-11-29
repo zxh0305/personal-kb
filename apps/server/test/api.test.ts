@@ -274,6 +274,50 @@ test('全局搜索：md 文档内容命中并返回片段', async () => {
   await call('DELETE', `/api/library/${doc.id}/purge`)
 })
 
+test('知识库：新建空白 Markdown + 按类型筛选', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
+  const created = await call('POST', '/api/library/create', { name: '新建测试文档', categoryId: cats[0].id })
+  assert.equal(created.status, 201)
+  const d = created.json!.data as { id: string; ext: string; name: string }
+  assert.equal(d.ext, 'md')
+  assert.equal(d.name, '新建测试文档')
+  const text = (await call('GET', `/api/library/public/${d.id}/text`)).json!.data as { content: string }
+  assert.ok(text.content.startsWith('# 新建测试文档'), '默认正文以标题开头')
+
+  const bad = await call('POST', '/api/library/create', { name: '', categoryId: cats[0].id })
+  assert.equal(bad.status, 400)
+
+  // 类型筛选：ppt 组 / md
+  const pptx = (await call('GET', '/api/library?ext=ppt,pptx')).json!.data as { items: { ext: string }[] }
+  assert.ok(pptx.items.length > 0 && pptx.items.every((x) => ['ppt', 'pptx'].includes(x.ext)))
+  const md = (await call('GET', '/api/library?ext=md')).json!.data as { items: { ext: string }[] }
+  assert.ok(md.items.every((x) => x.ext === 'md'))
+  assert.equal(md.items.some((x) => x.ext !== 'md'), false)
+
+  await call('DELETE', `/api/library/${d.id}`)
+  await call('DELETE', `/api/library/${d.id}/purge`)
+})
+
+test('待办：拖拽排序持久化，手动顺序优先于时间规则；传空数组清除', async () => {
+  const mk = (title: string, dueAt: number | null) => call('POST', '/api/todos', { title, dueAt })
+  const a = (await mk('排序甲', Date.now() + 86_400_000)).json!.data as { id: string }
+  const b = (await mk('排序乙', Date.now() + 2 * 86_400_000)).json!.data as { id: string }
+  const c = (await mk('排序丙', null)).json!.data as { id: string }
+  // 时间规则下 a 在 b 前；手动把 c,b,a 排前
+  const r = await call('POST', '/api/todos/reorder', { ids: [c.id, b.id, a.id] })
+  assert.equal(r.status, 200)
+  const open = (await call('GET', '/api/todos?view=open')).json!.data as { id: string }[]
+  const ia = open.findIndex((t) => t.id === a.id), ib = open.findIndex((t) => t.id === b.id), ic = open.findIndex((t) => t.id === c.id)
+  assert.ok(ic < ib && ib < ia, `手动顺序应生效 (${ic},${ib},${ia})`)
+
+  // 清除后回到时间规则：a 在 b 前，无日期的 c 最后
+  await call('POST', '/api/todos/reorder', { ids: [] })
+  const open2 = (await call('GET', '/api/todos?view=open')).json!.data as { id: string }[]
+  const ia2 = open2.findIndex((t) => t.id === a.id), ib2 = open2.findIndex((t) => t.id === b.id), ic2 = open2.findIndex((t) => t.id === c.id)
+  assert.ok(ia2 < ib2 && ib2 < ic2, `清除后应回到时间规则 (${ia2},${ib2},${ic2})`)
+  for (const t of [a, b, c]) await call('DELETE', `/api/todos/${t.id}`)
+})
+
 test('知识库：Word 编辑稿自动导入、可编辑、可导出 Word（mai_portal 模式）', async () => {
   // 用 md2docx 生成一份真实 docx（标题+段落+表格），保证 mammoth 能解析
   const { md2docx } = await import('../src/lib/md2docx.ts')

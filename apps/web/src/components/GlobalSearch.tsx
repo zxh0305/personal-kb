@@ -3,7 +3,10 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, CheckSquare, CornerDownLeft, FileText, LayoutGrid, Moon, PenLine, Plus, Search, Settings2, Sun } from 'lucide-react'
 import { getThemePref, setThemePref, type ThemePref } from '@/lib/theme'
 import { api } from '@/lib/api'
+import { parseQuickAdd } from '@zhiji/shared'
 import type { SearchResults } from '@zhiji/shared'
+import { useToast } from './Toast'
+import { useInvalidate } from '@/lib/queries'
 
 /**
  * 全局搜索（⌘K / Ctrl+K）：
@@ -11,8 +14,58 @@ import type { SearchResults } from '@zhiji/shared'
  * - 输入 150ms 防抖后请求 /api/search，三类结果分组展示
  */
 export function GlobalSearch() {
+  const toast = useToast()
+  const invalidate = useInvalidate()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
+
+  /** 快速捕获：输入以 "t " / "n " 开头时，回车直接创建待办 / 笔记，不跳页面 */
+  const capture = useMemo(() => {
+    const m = q.match(/^(t|n)\s+(.+)$/i)
+    if (!m) return null
+    const kind = m[1].toLowerCase() === 't' ? 'todo' : 'note'
+    const body = m[2]
+    if (kind === 'todo') {
+      const parsed = parseQuickAdd(body)
+      const when = parsed.matched.due ? ` · ${parsed.matched.due}` : ''
+      return { kind, title: parsed.title, hint: `新建待办「${parsed.title}」${when}${parsed.listName ? ` #${parsed.listName}` : ''}${parsed.priority === 'high' ? ' !!' : ''}` }
+    }
+    return { kind, title: body, hint: `新建笔记「${body}」` }
+  }, [q])
+
+  const runCapture = async () => {
+    if (!capture) return
+    setOpen(false)
+    setQ('')
+    try {
+      if (capture.kind === 'todo') {
+        const parsed = parseQuickAdd(capture.title ? q.replace(/^(t|n)\s+/i, '') : '')
+        let listId: string | undefined
+        if (parsed.listName) {
+          const lists = await api.get<{ id: string; name: string }[]>('/todos/lists')
+          const hit = lists.find((l) => l.name === parsed.listName)
+          listId = hit?.id ?? (await api.post<{ id: string }>('/todos/lists', { name: parsed.listName })).id
+        } else {
+          const lists = await api.get<{ id: string; isInbox: boolean }[]>('/todos/lists')
+          listId = lists.find((l) => l.isInbox)?.id ?? lists[0]?.id
+        }
+        await api.post('/todos', {
+          title: parsed.title,
+          listId,
+          priority: parsed.priority ?? 'normal',
+          dueAt: parsed.dueAt ?? null,
+          recurrence: parsed.recurrence ?? null,
+        })
+        toast.success(`已添加「${parsed.title}」${parsed.matched.due ? ` · ${parsed.matched.due}` : ''}`)
+      } else {
+        const created = await api.post<{ id: string; title: string }>('/notes', { title: capture.title, content: '' })
+        toast.success(`已创建笔记「${created.title}」`, { label: '打开', run: () => go(`/notes?note=${created.id}`) })
+      }
+      invalidate()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
   const [cursor, setCursor] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -45,7 +98,8 @@ export function GlobalSearch() {
   const { data, isFetching } = useQuery({
     queryKey: ['search', debounced],
     queryFn: () => api.get<SearchResults>(`/search?q=${encodeURIComponent(debounced)}`),
-    enabled: open && debounced.length > 0,
+    // 捕获模式（t / n 前缀）下不触发搜索
+    enabled: open && debounced.length > 0 && !/^(t|n)\s+/i.test(debounced),
     staleTime: 10_000,
   })
 
@@ -104,6 +158,9 @@ export function GlobalSearch() {
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       setCursor((c) => Math.max(0, c - 1))
+    } else if (e.key === 'Enter' && capture) {
+      e.preventDefault()
+      void runCapture()
     } else if (e.key === 'Enter' && flat[cursor]) {
       e.preventDefault()
       const row = flat[cursor] as { kind: string; href: string; run?: () => void }
@@ -154,7 +211,7 @@ export function GlobalSearch() {
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 onKeyDown={onKeyDown}
-                placeholder="搜索待办、笔记标题或正文、文档名…"
+                placeholder="搜索… ｜ t 内容 = 新建待办 ｜ n 标题 = 新建笔记"
                 className="flex-1 bg-transparent py-3.5 text-[14px] outline-none placeholder:text-ink-3"
               />
               <button onClick={() => setOpen(false)} className="rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 hover:text-ink">
@@ -163,7 +220,17 @@ export function GlobalSearch() {
             </div>
 
             <div className="max-h-[52vh] overflow-y-auto scrollbar-thin p-2">
-              {!debounced && (
+              {capture && (
+                <button
+                  onClick={() => void runCapture()}
+                  className="mb-1 flex w-full items-center gap-2.5 rounded-lg bg-brand-soft px-3 py-2 text-left text-[13px] text-brand"
+                >
+                  {capture.kind === 'todo' ? <Plus size={13} /> : <PenLine size={13} />}
+                  <span className="min-w-0 flex-1 truncate">{capture.hint}</span>
+                  <kbd className="rounded border border-brand/30 px-1.5 py-0.5 text-[10.5px]">Enter</kbd>
+                </button>
+              )}
+              {!debounced && !capture && (
                 <div className="px-3 py-5 text-center text-[12.5px] text-ink-3">
                   搜索或执行命令 · <kbd className="rounded border border-line px-1">↑</kbd>{' '}
                   <kbd className="rounded border border-line px-1">↓</kbd> 选择 · <kbd className="rounded border border-line px-1">Enter</kbd> 执行

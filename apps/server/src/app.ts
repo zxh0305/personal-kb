@@ -8,6 +8,7 @@ import { todoRoutes } from './routes/todos.ts'
 import { noteRoutes } from './routes/notes.ts'
 import { docRoutes } from './routes/docs.ts'
 import { appRoutes } from './routes/app.ts'
+import { aiRoutes } from './routes/ai.ts'
 
 export interface AppDeps {
   db: Client
@@ -38,6 +39,7 @@ export function buildApp(deps: AppDeps) {
   api.route('/notes', noteRoutes(deps.db))
   api.route('/library', docRoutes(deps.db, deps.docsDir))
   api.route('/', appRoutes(deps.db, deps.dataDir))
+  api.route('/ai', aiRoutes(deps.db, deps.docsDir))
 
   const root = new Hono()
   root.route('/api', api)

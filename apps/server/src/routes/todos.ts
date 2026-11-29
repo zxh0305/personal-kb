@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { z } from 'zod'
 import {
   newId,
   nextOccurrence,
@@ -93,7 +94,10 @@ export function viewWhere(view: string): { sql: string; args: (string | number |
 /** 视图内排序：未完成在前；有时间按时间升序，无时间排最后；已完成按完成时间倒序 */
 function viewOrder(view: string): string {
   if (view === 'done') return 'ORDER BY t.completed_at DESC, t.updated_at DESC'
+  // 手动拖过（sort_order > 0）的排最前并按手动顺序；其余沿用时间 / 优先级规则
   return `ORDER BY t.done ASC,
+    CASE WHEN t.sort_order > 0 THEN 0 ELSE 1 END ASC,
+    t.sort_order ASC,
     CASE WHEN t.due_at IS NULL THEN 1 ELSE 0 END ASC,
     t.due_at ASC,
     CASE WHEN t.priority = 'high' THEN 0 ELSE 1 END ASC,
@@ -130,6 +134,21 @@ export function todoRoutes(db: Client) {
     )
     const r = await db.execute('SELECT * FROM todo_lists WHERE id = ?', [id])
     return ok(c, toList(r.rows[0]), 201)
+  })
+
+  /** 批量设置手动顺序（拖拽排序后调用）；传空数组清除全部手动顺序 */
+  app.post('/reorder', async (c) => {
+    const { ids } = parse(z.object({ ids: z.array(z.string().min(1)).max(500) }), await c.req.json().catch(() => ({})))
+    if (!ids.length) {
+      await db.execute('UPDATE todos SET sort_order = 0 WHERE deleted_at IS NULL AND sort_order > 0')
+      return ok(c, { reordered: 0 })
+    }
+    let n = 0
+    for (const [i, id] of ids.entries()) {
+      const r = await db.execute('UPDATE todos SET sort_order = ?, updated_at = updated_at WHERE id = ? AND deleted_at IS NULL', [i + 1, id])
+      n += r.rowsAffected
+    }
+    return ok(c, { reordered: n })
   })
 
   app.patch('/lists/:id', async (c) => {

@@ -6,6 +6,7 @@ import {
   BookOpen,
   CheckSquare,
   Command,
+  FileText,
   FileUp,
   Home,
   LayoutGrid,
@@ -24,7 +25,7 @@ import { useOverview, useSettings } from '@/lib/queries'
 import { fmtBytes } from '@/lib/format'
 import { GlobalSearch } from './GlobalSearch'
 
-export type NavKey = 'home' | 'todos' | 'notes' | 'library' | 'starred' | 'trash' | 'sync' | 'settings'
+export type NavKey = 'home' | 'todos' | 'notes' | 'library' | 'starred' | 'trash' | 'insights' | 'sync' | 'settings'
 
 const NAV: { key: NavKey; label: string; icon: typeof Home; href: string; countKey?: 'todos' | 'notes' }[] = [
   { key: 'home', label: '首页', icon: Home, href: '/' },
@@ -153,6 +154,9 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
           <NavItem href="/library" icon={<LayoutGrid size={16} strokeWidth={1.9} />} label="全部文档" active={active === 'library'} count={counts?.documents} />
           <NavItem href="/library?filter=starred" icon={<Star size={16} strokeWidth={1.9} />} label="收藏" active={active === 'starred'} />
           <NavItem href="/trash" icon={<Trash2 size={16} strokeWidth={1.9} />} label="回收站" active={active === 'trash'} />
+
+          <NavSection>智能</NavSection>
+          <NavItem href="/insights" icon={<Sparkles size={16} strokeWidth={1.9} />} label="AI 洞察" active={active === 'insights'} />
 
           <NavSection>系统</NavSection>
           <NavItem href="/sync" icon={<RefreshCw size={16} strokeWidth={1.9} />} label="同步设置" active={active === 'sync'} />
@@ -287,17 +291,30 @@ export function NewMenu({
   onNewTodo,
   onNewNote,
   onUpload,
+  onNewDoc,
 }: {
   onNewTodo?: () => void
   onNewNote?: () => void
   onUpload?: () => void
+  /** 新建空白 Markdown 文档（知识库页） */
+  onNewDoc?: () => void
 }) {
   return (
-    <NewMenuInner onNewTodo={onNewTodo} onNewNote={onNewNote} onUpload={onUpload} />
+    <NewMenuInner onNewTodo={onNewTodo} onNewNote={onNewNote} onUpload={onUpload} onNewDoc={onNewDoc} />
   )
 }
 
-function NewMenuInner({ onNewTodo, onNewNote, onUpload }: { onNewTodo?: () => void; onNewNote?: () => void; onUpload?: () => void }) {
+function NewMenuInner({
+  onNewTodo,
+  onNewNote,
+  onUpload,
+  onNewDoc,
+}: {
+  onNewTodo?: () => void
+  onNewNote?: () => void
+  onUpload?: () => void
+  onNewDoc?: () => void
+}) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -313,6 +330,7 @@ function NewMenuInner({ onNewTodo, onNewNote, onUpload }: { onNewTodo?: () => vo
   const items = [
     onNewTodo && { icon: <CheckSquare size={15} />, label: '新建待办', hint: 'T', run: onNewTodo },
     onNewNote && { icon: <PenLine size={15} />, label: '写笔记', hint: 'N', run: onNewNote },
+    onNewDoc && { icon: <FileText size={15} />, label: '新建 Markdown 文档', hint: '', run: onNewDoc },
     onUpload && { icon: <FileUp size={15} />, label: '上传文档', hint: '', run: onUpload },
   ].filter(Boolean) as { icon: ReactNode; label: string; hint: string; run: () => void }[]
 

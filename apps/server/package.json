@@ -9,8 +9,10 @@
     "@zhiji/shared": "workspace:*",
     "docx": "^9.16.1",
     "hono": "4.13.14",
+    "jszip": "3.10.2",
     "mammoth": "1.13.0",
     "marked": "^18.3.0",
+    "pdfjs-dist": "6.5.438",
     "turndown": "^7.2.5",
     "turndown-plugin-gfm": "^1.0.2",
     "zod": "4.6.7"

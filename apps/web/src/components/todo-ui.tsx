@@ -1,6 +1,6 @@
 import { appTz } from '@zhiji/shared'
 import { useState, type ReactNode } from 'react'
-import { Check, Search } from 'lucide-react'
+import { Check, Search, GripVertical } from 'lucide-react'
 import { addDays, startOfLocalDay, todayStr, weekdayIndex, type TodoDto, type TodoListDto } from '@zhiji/shared'
 import { Dropdown, MenuItem, MenuDivider } from './Dropdown'
 import { fmtDue } from '@/lib/format'
@@ -76,6 +76,7 @@ export function TodoRow({
   onMove,
   onDelete,
   selected,
+  dragProps,
 }: {
   todo: TodoDto
   lists: TodoListDto[]
@@ -85,6 +86,15 @@ export function TodoRow({
   onMove: (listId: string) => void
   onDelete: () => void
   selected?: boolean
+  /** 拖拽排序（由列表页提供；不传则不可拖） */
+  dragProps?: {
+    draggable: boolean
+    onDragStart: (e: React.DragEvent) => void
+    onDragOver: (e: React.DragEvent) => void
+    onDrop: (e: React.DragEvent) => void
+    onDragEnd: () => void
+    dragOver?: boolean
+  }
 }) {
   const due = fmtDue(todo.dueAt)
   const list = lists.find((l) => l.id === todo.listId)
@@ -100,10 +110,20 @@ export function TodoRow({
 
   return (
     <div
+      {...dragProps}
       className={`group relative flex items-start gap-3 rounded-[10px] px-2.5 py-2.5 transition-colors hover:bg-raise ${
         selected ? 'bg-brand-soft/60 ring-1 ring-brand/30' : ''
-      }`}
+      } ${dragProps?.dragOver ? 'border-t-2 border-brand' : ''}`}
     >
+      {dragProps?.draggable && (
+        <span
+          className="mt-0.5 -ml-1 cursor-grab text-ink-3 opacity-0 transition-opacity group-hover:opacity-60 active:cursor-grabbing"
+          title="拖动调整顺序"
+          aria-hidden="true"
+        >
+          <GripVertical size={14} />
+        </span>
+      )}
       <TodoCheckbox done={todo.done} onToggle={onToggle} label={todo.title} />
       <div className="min-w-0 flex-1">
         <button

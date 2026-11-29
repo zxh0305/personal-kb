@@ -8,16 +8,18 @@ import {
   FileQuestion,
   Highlighter,
   History,
+  Loader2,
   Minus,
   PenLine,
   Play,
   Plus,
   Presentation,
   RefreshCw,
+  Sparkles,
   Star,
   X,
 } from 'lucide-react'
-import type { DocVersionDto, DocumentDto } from '@zhiji/shared'
+import type { AiAnalysisKind, DocVersionDto, DocumentDto } from '@zhiji/shared'
 import { AppShell } from '@/components/AppShell'
 import { ErrorBlock, LoadingBlock } from '@/components/States'
 import { Modal } from '@/components/Modal'
@@ -141,6 +143,8 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
 
   /* 在线编辑器切换：preview / Word 编辑稿 / PPT 大纲 */
   const [editor, setEditor] = useState<'none' | 'word' | 'ppt'>('none')
+  /** AI 分析侧栏（单文档摘要 / 要点 / 大纲 / 术语 / 待办） */
+  const [aiOpen, setAiOpen] = useState(false)
   useEffect(() => setEditor('none'), [doc.data?.id])
 
   return (
@@ -194,6 +198,15 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
             {(d.ext === 'md' || d.ext === 'txt') && (
               <button className="btn btn-ghost" onClick={() => window.location.assign(`/api/library/${d.id}/export/docx`)} title="把这份 Markdown 转成排版完整的 Word 下载">
                 <Download size={14} /> 下载 Word
+              </button>
+            )}
+            {['md', 'txt', 'docx', 'pdf', 'pptx'].includes(d.ext) && (
+              <button
+                className={`btn btn-ghost ${aiOpen ? '!border-brand !text-brand' : ''}`}
+                onClick={() => setAiOpen((v) => !v)}
+                title="用 AI 生成摘要、提取要点、大纲与术语"
+              >
+                <Sparkles size={14} /> AI 分析
               </button>
             )}
             <button
@@ -260,6 +273,7 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
             ) : (
               <Viewer doc={d} />
             )}
+            {aiOpen && ['md', 'txt', 'docx', 'pdf', 'pptx'].includes(d.ext) && <DocAiPanel doc={d} />}
             <div className="mt-3 flex items-center justify-between px-1 text-[12px] text-ink-3">
               <button className="flex items-center gap-1 hover:text-brand" onClick={() => navigate('/library')}>
                 <ChevronLeft size={13} /> 返回知识库
@@ -1582,6 +1596,116 @@ function PptOutlineEditor({ doc, onClose }: { doc: DocumentDto; onClose: () => v
           onClose()
         }}
       />
+    </div>
+  )
+}
+
+/* ---------- 单文档 AI 分析（阅读页内嵌面板） ---------- */
+
+const AI_KINDS: { key: AiAnalysisKind; label: string }[] = [
+  { key: 'summary', label: '摘要' },
+  { key: 'keypoints', label: '要点' },
+  { key: 'outline', label: '大纲' },
+  { key: 'terms', label: '术语' },
+  { key: 'action', label: '待办' },
+]
+
+function DocAiPanel({ doc }: { doc: DocumentDto }) {
+  const toast = useToast()
+  const invalidate = useInvalidate()
+  const [kind, setKind] = useState<AiAnalysisKind>('summary')
+  const [results, setResults] = useState<Partial<Record<AiAnalysisKind, string>>>({})
+  const settings = useQuery({ queryKey: ['ai-settings'], queryFn: () => api.get<{ hasKey: boolean }>('/ai/settings') })
+
+  const analyze = useMutation({
+    mutationFn: (k: AiAnalysisKind) => api.post<{ answer: string }>(`/ai/analyze`, { docId: doc.id, kind: k }),
+    onSuccess: (r, k) => setResults((prev) => ({ ...prev, [k]: r.answer })),
+    onError: (e: Error) => toast.error(e.message),
+  })
+  // 打开面板即自动生成当前标签的结果（已缓存则跳过）
+  const autoStarted = useRef(false)
+  useEffect(() => {
+    if (autoStarted.current || !settings.data?.hasKey) return
+    autoStarted.current = true
+    analyze.mutate(kind)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.data?.hasKey])
+  /** 从「待办」结果里把以 - / 1. 开头的行一键加入待办（进收件箱） */
+  const addToTodos = async () => {
+    const text = results.action
+    if (!text) return
+    const lines = text.split('\n').map((l) => l.replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '').trim()).filter((l) => l && !/^[【（(]/.test(l) && l.length > 3 && l.length < 200)
+    let n = 0
+    for (const title of lines.slice(0, 15)) {
+      try {
+        await api.post('/todos', { title })
+        n++
+      } catch {}
+    }
+    if (n) {
+      toast.success(`已添加 ${n} 条到收件箱`)
+      invalidate()
+    } else toast.info('没有识别到可添加的条目')
+  }
+
+  const configured = settings.data?.hasKey ?? true
+  return (
+    <div className="card mt-4 overflow-hidden">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
+        <Sparkles size={14} className="text-brand" />
+        <span className="text-[13px] font-semibold">AI 分析</span>
+        <div className="ml-2 flex flex-wrap gap-1">
+          {AI_KINDS.map((k) => (
+            <button
+              key={k.key}
+              className={`rounded-md px-2.5 py-1 text-[12px] transition-colors ${
+                kind === k.key ? 'bg-brand-soft font-medium text-brand' : 'text-ink-2 hover:bg-raise'
+              }`}
+              onClick={() => {
+                setKind(k.key)
+                if (!results[k.key] && !analyze.isPending) analyze.mutate(k.key)
+              }}
+              aria-pressed={kind === k.key}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          {kind === 'action' && results.action && (
+            <button className="btn btn-ghost !py-1 !text-[12px]" onClick={() => void addToTodos()}>
+              加入待办
+            </button>
+          )}
+          <button
+            className="rounded p-1 text-[12px] text-ink-3 hover:bg-raise hover:text-brand"
+            onClick={() => analyze.mutate(kind)}
+            disabled={analyze.isPending}
+            title="重新生成"
+          >
+            <RefreshCw size={13} className={analyze.isPending ? 'animate-spin' : ''} />
+          </button>
+        </div>
+      </div>
+      <div className="min-h-[140px] px-5 py-4">
+        {!configured ? (
+          <p className="text-[12.5px] text-ink-3">
+            还没有配置模型。前往{' '}
+            <Link to="/insights" className="text-brand hover:underline">
+              AI 洞察
+            </Link>{' '}
+            页填写 API Key 后即可使用。
+          </p>
+        ) : analyze.isPending && !results[kind] ? (
+          <div className="flex items-center gap-2 text-[12.5px] text-ink-3">
+            <Loader2 size={14} className="animate-spin" /> 正在分析…
+          </div>
+        ) : results[kind] ? (
+          <div className="md-body max-w-[760px] text-[13.5px] leading-[1.8] text-ink" dangerouslySetInnerHTML={{ __html: renderMarkdown(prepareMarkdown(results[kind]!)) }} />
+        ) : (
+          <p className="text-[12.5px] text-ink-3">点击「重新生成」开始分析这份文档。</p>
+        )}
+      </div>
     </div>
   )
 }

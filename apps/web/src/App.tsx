@@ -10,6 +10,7 @@ const DocPage = lazy(() => import('./pages/Doc').then((m) => ({ default: m.DocPa
 const SyncPage = lazy(() => import('./pages/Sync').then((m) => ({ default: m.SyncPage })))
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })))
 const TrashPage = lazy(() => import('./pages/Trash').then((m) => ({ default: m.TrashPage })))
+const InsightsPage = lazy(() => import('./pages/Insights').then((m) => ({ default: m.InsightsPage })))
 
 const TITLES: Record<string, string> = {
   '/': '知记',
@@ -17,6 +18,7 @@ const TITLES: Record<string, string> = {
   '/notes': '笔记 · 知记',
   '/library': '知识库 · 知记',
   '/trash': '回收站 · 知记',
+  '/insights': 'AI 洞察 · 知记',
   '/sync': '同步设置 · 知记',
   '/settings': '偏好设置 · 知记',
 }
@@ -46,6 +48,7 @@ export function App() {
     if (path === '/library') return <LibraryPage navigate={navigate} query={query} />
     if (path.startsWith('/docs/')) return <DocPage id={path.slice('/docs/'.length)} navigate={navigate} />
     if (path === '/trash') return <TrashPage navigate={navigate} />
+    if (path === '/insights') return <InsightsPage navigate={navigate} />
     if (path === '/sync') return <SyncPage navigate={navigate} />
     if (path === '/settings') return <SettingsPage navigate={navigate} />
     return (

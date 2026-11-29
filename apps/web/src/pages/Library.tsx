@@ -38,6 +38,13 @@ import { fmtBytes, fmtTime } from '@/lib/format'
 import { useInvalidate } from '@/lib/queries'
 import { Link } from '@/lib/router'
 
+const EXT_FILTERS = [
+  { key: 'md', label: 'Markdown' },
+  { key: 'pdf', label: 'PDF' },
+  { key: 'doc,docx', label: 'Word' },
+  { key: 'ppt,pptx', label: 'PPT' },
+] as const
+
 const SORT_LABEL: Record<DocSort, string> = {
   modified: '最近修改',
   created: '最近创建',
@@ -54,6 +61,9 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<DocSort>('modified')
   const [mode, setMode] = useState<'list' | 'grid'>('list')
+  /** 类型筛选：undefined=全部 */
+  const [extFilter, setExtFilter] = useState<string | undefined>()
+  const [newMdOpen, setNewMdOpen] = useState(false)
   const [uploadOpen, setUploadOpen] = useState(query.get('upload') === '1')
   const [catModal, setCatModal] = useState(false)
   const [renaming, setRenaming] = useState<DocumentDto | null>(null)
@@ -108,9 +118,10 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   const cats = useQuery({ queryKey: ['doc-categories'], queryFn: () => api.get<DocCategoryWithCount[]>('/library/categories') })
   const storage = useQuery({ queryKey: ['doc-storage'], queryFn: () => api.get<{ usedBytes: number; quotaBytes: number; docCount: number }>('/library/storage') })
   const docs = useQuery({
-    queryKey: ['docs', catId ?? '', debouncedQ, sort, starredOnly],
+    queryKey: ['docs', catId ?? '', debouncedQ, sort, starredOnly, extFilter ?? ''],
     queryFn: () => {
       const p = new URLSearchParams({ limit: '300', sort })
+      if (extFilter) p.set('ext', extFilter)
       if (catId) p.set('categoryId', catId)
       if (debouncedQ) p.set('q', debouncedQ)
       if (starredOnly) p.set('starred', 'true')
@@ -233,7 +244,12 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
           <button className="btn btn-primary" onClick={() => setUploadOpen(true)}>
             <UploadCloud size={15} /> 上传文档
           </button>
-          <NewMenu onNewTodo={() => navigate('/todos')} onNewNote={() => navigate('/notes?new=1')} onUpload={() => setUploadOpen(true)} />
+          <NewMenu
+            onNewTodo={() => navigate('/todos')}
+            onNewNote={() => navigate('/notes?new=1')}
+            onUpload={() => setUploadOpen(true)}
+            onNewDoc={() => setNewMdOpen(true)}
+          />
         </>
       }
     >
@@ -387,6 +403,19 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                 </button>
               </div>
             )}
+            <div className="flex flex-wrap items-center gap-1">
+              {EXT_FILTERS.map((f) => (
+                <button
+                  key={f.key}
+                  onClick={() => setExtFilter(extFilter === f.key ? undefined : f.key)}
+                  className={`rounded-full border px-2.5 py-[3px] text-[11.5px] transition-colors ${
+                    extFilter === f.key ? 'border-ink bg-ink text-white' : 'border-line bg-card text-ink-2 hover:border-edge'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
             <div className="ml-auto flex items-center gap-2">
               <Dropdown
                 label="排序"
@@ -626,6 +655,17 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
         onConfirm={() => {
           bulkRemove.mutate([...selected])
           setBatchDeleteOpen(false)
+        }}
+      />
+      <NewMarkdownModal
+        open={newMdOpen}
+        cats={cats.data ?? []}
+        defaultCategoryId={catId}
+        onClose={() => setNewMdOpen(false)}
+        onCreated={(id) => {
+          setNewMdOpen(false)
+          invalidate()
+          navigate(`/docs/${id}`)
         }}
       />
       <UploadModal
@@ -1135,3 +1175,85 @@ function RenameModal({ doc, onClose, onSave }: { doc: DocumentDto | null; onClos
 }
 
 export { ChevronRight, Minus, Plus, Search }
+
+/* ---------------- 新建 Markdown ---------------- */
+
+function NewMarkdownModal({
+  open,
+  cats,
+  defaultCategoryId,
+  onClose,
+  onCreated,
+}: {
+  open: boolean
+  cats: DocCategoryWithCount[]
+  defaultCategoryId?: string
+  onClose: () => void
+  onCreated: (id: string) => void
+}) {
+  const toast = useToast()
+  const [name, setName] = useState('')
+  const [categoryId, setCategoryId] = useState('')
+  useEffect(() => {
+    if (!open) return
+    setName('')
+    setCategoryId(defaultCategoryId ?? cats[0]?.id ?? '')
+  }, [open, defaultCategoryId, cats])
+
+  const create = useMutation({
+    mutationFn: () => api.post<DocumentDto>('/library/create', { name: name.trim(), categoryId }),
+    onSuccess: (d) => {
+      toast.success(`已创建「${d.name}」`)
+      onCreated(d.id)
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  return (
+    <Modal
+      open={open}
+      title="新建 Markdown 文档"
+      onClose={onClose}
+      busy={create.isPending}
+      width={420}
+      footer={
+        <>
+          <button className="btn btn-ghost" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={!name.trim() || !categoryId || create.isPending} onClick={() => create.mutate()}>
+            创建并打开
+          </button>
+        </>
+      }
+    >
+      <Field label="文档名称">
+        <input
+          className="input"
+          autoFocus
+          maxLength={120}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="例如：周会记录 2026-11-29"
+          onKeyDown={(e) => e.key === 'Enter' && name.trim() && categoryId && create.mutate()}
+        />
+      </Field>
+      <Field label="归入分类">
+        <select className="input" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          {cats.length === 0 && <option value="">（请先新建分类）</option>}
+          {cats.map((top) => (
+            <optgroup key={top.id} label={top.name}>
+              <option value={top.id}>{top.name}（根）</option>
+              {top.children.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {top.name} / {c.name}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      </Field>
+      <p className="text-[11.5px] leading-relaxed text-ink-3">创建后会直接打开阅读页，点「编辑」即可开始写；支持应用内编辑、导出 Word 和 AI 分析。</p>
+    </Modal>
+  )
+}

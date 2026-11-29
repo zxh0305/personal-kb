@@ -1,0 +1,413 @@
+/**
+ * AI 洞察路由：基于知识库文档的 RAG 问答、单文档分析、知识库总览。
+ *
+ * RAG 策略（个人知识库规模，不引入向量库）：
+ *   1. 候选 = 指定分类（或全部）下的文档，按「标题命中 + 内容关键词命中」打分
+ *   2. 取 top-K（默认 6 篇，按 token 预算裁剪）全文送入上下文
+ *   3. 要求模型每个结论标注 [n]，前端渲染成可点击的来源引用
+ * 文本提取有缓存（按文件 mtime 失效），避免每次问答重复解析 docx/pdf/pptx。
+ */
+import { Hono } from 'hono'
+import { z } from 'zod'
+import type { Context } from 'hono'
+import type { Client } from '@libsql/client'
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { ok } from '../lib/errors.ts'
+import { parse } from '../lib/validate.ts'
+import { extractDocText } from '../lib/extract.ts'
+import { AiError, chatOnce, chatStream, extractJson, getAiSettings, saveAiSettings, type AiSettings, type ChatMsg } from '../lib/ai.ts'
+
+export interface DocRow {
+  id: string
+  name: string
+  ext: string
+  storage_key: string
+  category_id: string
+  cat_name: string
+  parent_name: string | null
+  size_bytes: number
+  created_at: number
+  updated_at: number
+}
+
+/* ---------- 文本缓存 ---------- */
+
+const textCache = new Map<string, { mtime: number; text: string | null }>()
+
+async function docText(docsDir: string, row: DocRow): Promise<string | null> {
+  const abs = join(docsDir, row.storage_key)
+  try {
+    const mtime = (await stat(abs)).mtimeMs
+    const hit = textCache.get(row.id)
+    if (hit && hit.mtime === mtime) return hit.text
+    const text = await extractDocText(abs, row.ext)
+    textCache.set(row.id, { mtime, text })
+    return text
+  } catch {
+    return null
+  }
+}
+
+/* ---------- 候选打分 ---------- */
+
+/** 把问题拆成检索词：中文按 2-gram，英文/数字按整词 */
+function queryTerms(q: string): string[] {
+  const terms = new Set<string>()
+  const en = q.toLowerCase().match(/[a-z0-9][a-z0-9_-]{1,}/g) ?? []
+  for (const w of en) if (!STOP.has(w)) terms.add(w)
+  const zh = q.match(/[\u4e00-\u9fff]+/g) ?? []
+  for (const seg of zh) {
+    if (seg.length <= 2) terms.add(seg)
+    for (let i = 0; i + 2 <= seg.length; i++) terms.add(seg.slice(i, i + 2))
+  }
+  return [...terms]
+}
+
+const STOP = new Set(['的', '了', '是', '什么', '怎么', '如何', '哪些', 'the', 'a', 'an', 'of', 'to', 'in', 'is', 'are', 'and', 'or', 'what', 'how'])
+
+interface Scored {
+  row: DocRow
+  score: number
+  text: string | null
+}
+
+/** 粗略估算 token：中文 1 字≈1 token，英文 4 字符≈1 token */
+function estTokens(s: string): number {
+  const zh = (s.match(/[\u4e00-\u9fff]/g) ?? []).length
+  return zh + Math.ceil((s.length - zh) / 4)
+}
+
+const CTX_BUDGET = 48_000 // 送入上下文的文档总 token 预算（DeepSeek 128K 窗口留足余量）
+
+async function pickCandidates(db: Client, docsDir: string, q: string, categoryId?: string, k = 6): Promise<Scored[]> {
+  const where = ['d.deleted_at IS NULL']
+  const args: string[] = []
+  if (categoryId) {
+    where.push('(d.category_id = ? OR d.category_id IN (SELECT id FROM doc_categories WHERE parent_id = ? AND deleted_at IS NULL))')
+    args.push(categoryId, categoryId)
+  }
+  const rows = (
+    await db.execute(
+      `SELECT d.id, d.name, d.ext, d.storage_key, d.category_id, d.size_bytes, d.updated_at,
+              c.name AS cat_name, p.name AS parent_name
+       FROM documents d JOIN doc_categories c ON c.id = d.category_id
+       LEFT JOIN doc_categories p ON p.id = c.parent_id
+       WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC LIMIT 400`,
+      args,
+    )
+  ).rows as unknown as DocRow[]
+
+  const terms = queryTerms(q)
+  const scored: Scored[] = []
+  for (const row of rows) {
+    if (!row.storage_key) continue
+    const text = await docText(docsDir, row)
+    const hay = `${row.name}\n${text ?? ''}`.toLowerCase()
+    let score = 0
+    for (const t of terms) {
+      let i = hay.indexOf(t)
+      while (i !== -1) {
+        score += t.length >= 2 ? 2 : 1
+        i = hay.indexOf(t, i + t.length)
+      }
+    }
+    // 标题命中加权
+    const nameLc = row.name.toLowerCase()
+    for (const t of terms) if (nameLc.includes(t)) score += 8
+    scored.push({ row, score, text })
+  }
+  // 没有任何命中时退回最近更新的文档（让模型至少能看到内容并回答"未找到"）
+  const hasHit = scored.some((s) => s.score > 0)
+  scored.sort((a, b) => b.score - a.score || b.row.updated_at - a.row.updated_at)
+  const picked: Scored[] = []
+  let used = 0
+  for (const s of scored) {
+    if (!hasHit && picked.length >= 3) break
+    if (hasHit && s.score === 0) break
+    if (picked.length >= k) break
+    const tk = s.text ? estTokens(s.text) : 0
+    if (picked.length > 0 && used + tk > CTX_BUDGET) continue
+    picked.push(s)
+    used += tk
+  }
+  return picked
+}
+
+function refLabel(row: DocRow): string {
+  return row.parent_name ? `${row.parent_name} / ${row.cat_name}` : row.cat_name
+}
+
+/* ---------- 路由 ---------- */
+
+export function aiRoutes(db: Client, docsDir: string) {
+  const app = new Hono()
+
+  const requireSettings = async (): Promise<AiSettings> => {
+    const s = await getAiSettings(db)
+    if (!s.apiKey) throw new AiError(0, '尚未配置模型 API Key，请先在「AI 洞察」页的设置里填写')
+    return s
+  }
+
+  app.get('/settings', async (c) => {
+    const s = await getAiSettings(db)
+    // Key 只回传掩码，不把明文再发给前端
+    const masked = s.apiKey ? `${s.apiKey.slice(0, 4)}…${s.apiKey.slice(-4)}` : ''
+    return ok(c, { baseUrl: s.baseUrl, model: s.model, hasKey: !!s.apiKey, maskedKey: masked })
+  })
+
+  app.put('/settings', async (c) => {
+    const input = parse(
+      z.object({
+        baseUrl: z.string().trim().url('请输入合法的服务地址').max(200).optional(),
+        apiKey: z.string().trim().max(200).optional(),
+        model: z.string().trim().min(1, '请填写模型名').max(100).optional(),
+        clearKey: z.boolean().optional(),
+      }),
+      await c.req.json().catch(() => ({})),
+    )
+    if (input.clearKey) await saveAiSettings(db, { apiKey: '' })
+    const s = await saveAiSettings(db, input)
+    return ok(c, { baseUrl: s.baseUrl, model: s.model, hasKey: !!s.apiKey, maskedKey: s.apiKey ? `${s.apiKey.slice(0, 4)}…${s.apiKey.slice(-4)}` : '' })
+  })
+
+  /** 连通性测试：发一句最短的话，确认 Key / 模型名 / 网络都通 */
+  app.post('/test', async (c) => {
+    const s = await requireSettings()
+    const t0 = Date.now()
+    const reply = await chatOnce(s, [{ role: 'user', content: '只回复两个字：收到' }], { maxTokens: 16 })
+    return ok(c, { ok: true, latencyMs: Date.now() - t0, reply: reply.slice(0, 50) })
+  })
+
+  /** 可选的文档清单（问答时勾选范围用） */
+  app.get('/documents', async (c) => {
+    const rows = await db.execute(
+      `SELECT d.id, d.name, d.ext, d.size_bytes, c.name AS cat_name, p.name AS parent_name
+       FROM documents d JOIN doc_categories c ON c.id = d.category_id
+       LEFT JOIN doc_categories p ON p.id = c.parent_id
+       WHERE d.deleted_at IS NULL ORDER BY d.updated_at DESC LIMIT 500`,
+    )
+    return ok(c, {
+      items: rows.rows.map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        ext: String(r.ext),
+        sizeBytes: Number(r.size_bytes),
+        categoryPath: r.parent_name == null ? String(r.cat_name) : `${r.parent_name} / ${r.cat_name}`,
+        /** 能否提取文本（老式 doc/ppt 不能） */
+        readable: !['doc', 'ppt'].includes(String(r.ext)),
+      })),
+    })
+  })
+
+  /* ---------- RAG 问答（SSE 流式） ---------- */
+
+  app.post('/ask', async (c) => {
+    const s = await requireSettings()
+    const input = parse(
+      z.object({
+        question: z.string().trim().min(1, '请输入问题').max(1000),
+        categoryId: z.string().max(40).optional(),
+        /** 明确指定的文档 id 列表（用户勾选时优先） */
+        docIds: z.array(z.string().max(40)).max(20).optional(),
+        history: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(8000) })).max(12).optional(),
+      }),
+      await c.req.json().catch(() => ({})),
+    )
+
+    // 候选：显式勾选优先；否则按相关度打分
+    let picked: Scored[]
+    if (input.docIds?.length) {
+      const ph = input.docIds.map(() => '?').join(', ')
+      const rows = (
+        await db.execute(
+          `SELECT d.id, d.name, d.ext, d.storage_key, d.category_id, d.size_bytes, d.updated_at,
+                  c.name AS cat_name, p.name AS parent_name
+           FROM documents d JOIN doc_categories c ON c.id = d.category_id
+           LEFT JOIN doc_categories p ON p.id = c.parent_id
+           WHERE d.deleted_at IS NULL AND d.id IN (${ph})`,
+          input.docIds,
+        )
+      ).rows as unknown as DocRow[]
+      picked = []
+      let used = 0
+      for (const row of rows) {
+        const text = row.storage_key ? await docText(docsDir, row) : null
+        const tk = text ? estTokens(text) : 0
+        if (picked.length > 0 && used + tk > CTX_BUDGET) continue
+        picked.push({ row, score: 0, text })
+        used += tk
+      }
+      picked.sort((a, b) => input.docIds!.indexOf(a.row.id) - input.docIds!.indexOf(b.row.id))
+    } else {
+      picked = await pickCandidates(db, docsDir, input.question, input.categoryId)
+    }
+
+    const refs = picked.map((p, i) => ({
+      n: i + 1,
+      id: p.row.id,
+      name: p.row.name,
+      ext: p.row.ext,
+      category: refLabel(p.row),
+      readable: !!p.text,
+    }))
+
+    // 先把来源列表作为一个事件推出去，前端可以立刻展示「正在参考哪些文档」
+    const ac = new AbortController()
+    c.req.raw.signal.addEventListener('abort', () => ac.abort(), { once: true })
+
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const enc = new TextEncoder()
+        const send = (obj: unknown) => controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`))
+        try {
+          send({ type: 'refs', refs })
+
+          const context = picked
+            .map((p, i) => {
+              const body = p.text ?? '（该文档为老式二进制格式，无法提取文本内容）'
+              return `### [${i + 1}] ${p.row.name}.${p.row.ext}（分类：${refLabel(p.row)}）\n${body}`
+            })
+            .join('\n\n---\n\n')
+
+          const system = `你是用户的个人知识库助手。下面是从知识库里检索到的文档内容，请严格基于这些文档回答用户问题。
+
+规则：
+1. 只使用文档中明确出现的信息；文档没有的内容要直接说"文档中没有提到"，不要编造。
+2. 每个来自文档的结论或事实，在句末标注来源编号，格式为 [1]、[2]（可多个，如 [1][3]）。
+3. 回答用中文，结构清晰：先一句话给结论，再分点展开；适当使用 Markdown（标题、列表、表格）。
+4. 如果文档内容与问题无关，如实说明并建议换一个问法或范围。
+5. 涉及多个文档时，指出它们之间的异同或关联。`
+
+          const msgs: ChatMsg[] = [
+            { role: 'system', content: system },
+            ...(input.history ?? []).map((h) => ({ role: h.role, content: h.content }) as ChatMsg),
+            { role: 'user', content: `【文档内容】\n${context || '（没有检索到任何文档）'}\n\n【用户问题】\n${input.question}` },
+          ]
+
+          for await (const ev of chatStream(s, msgs, { signal: ac.signal, maxTokens: 4000 })) {
+            if (ev.delta) send({ type: 'delta', text: ev.delta })
+            if (ev.reasoning) send({ type: 'reasoning', text: ev.reasoning })
+            if (ev.usage) send({ type: 'usage', ...ev.usage })
+          }
+          send({ type: 'done' })
+        } catch (e) {
+          const err = e as Error
+          if (ac.signal.aborted) {
+            send({ type: 'aborted' })
+          } else {
+            send({ type: 'error', message: err instanceof AiError ? err.message : `生成失败：${err.message}` })
+          }
+        } finally {
+          controller.close()
+        }
+      },
+    })
+
+    return new Response(stream, {
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-content-type-options': 'nosniff',
+        'x-accel-buffering': 'no',
+      },
+    })
+  })
+
+  /* ---------- 单文档分析 ---------- */
+
+  const ANALYSIS_KINDS = {
+    summary: { label: '摘要', prompt: '用 150~250 字概括这份文档的核心内容：讲的是什么、结论是什么、适合谁看。不要罗列章节，直接给信息。' },
+    keypoints: { label: '要点', prompt: '提取这份文档的关键要点，输出 5~10 条，每条一句话，按重要性排序。保留关键数字、名称和结论。' },
+    outline: { label: '大纲', prompt: '输出这份文档的结构化大纲：用多级列表呈现章节脉络，每节附一句它讲了什么。' },
+    terms: { label: '术语', prompt: '找出这份文档中的关键术语、缩写或专有概念，输出表格：术语 | 含义（基于文档的用法解释）。最多 15 个。' },
+    action: { label: '待办', prompt: '从这份文档中提取可以行动的事项（需要做的事、要跟进的问题、待确认的决定），输出清单，每条注明出处段落。若没有则说明"未发现行动项"。' },
+  } as const
+  type AnalysisKind = keyof typeof ANALYSIS_KINDS
+
+  app.post('/analyze', async (c) => {
+    const s = await requireSettings()
+    const input = parse(
+      z.object({ docId: z.string().min(1), kind: z.enum(['summary', 'keypoints', 'outline', 'terms', 'action']) }),
+      await c.req.json().catch(() => ({})),
+    )
+    const r = await db.execute('SELECT id, name, ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [input.docId])
+    if (!r.rows.length) throw new AiError(404, '文档不存在')
+    const row = r.rows[0]
+    const text = row.storage_key ? await docText(docsDir, row as unknown as DocRow) : null
+    if (!text) throw new AiError(415, `这份文档无法提取文本（老式 .${String(row.ext)} 格式或文件缺失），请先替换为 .docx / .pptx`)
+
+    const kind = ANALYSIS_KINDS[input.kind]
+    const answer = await chatOnce(
+      s,
+      [
+        { role: 'system', content: '你是文档分析助手。只依据给定文档内容作答，用中文，使用 Markdown，不要添加文档中没有的信息。' },
+        { role: 'user', content: `【文档】${String(row.name)}.${String(row.ext)}\n\n${text}\n\n【任务】${kind.prompt}` },
+      ],
+      { maxTokens: 3000, temperature: 0.2 },
+    )
+    return ok(c, { kind: input.kind, label: kind.label, answer })
+  })
+
+  /* ---------- 知识库总览 ---------- */
+
+  app.post('/overview', async (c) => {
+    const s = await requireSettings()
+    const input = parse(z.object({ categoryId: z.string().max(40).optional() }).optional(), await c.req.json().catch(() => ({})))
+
+    // 收集全部可读文档的摘要级信息（每篇截前 ~600 字避免超预算）
+    const where = ['d.deleted_at IS NULL']
+    const args: string[] = []
+    if (input?.categoryId) {
+      where.push('(d.category_id = ? OR d.category_id IN (SELECT id FROM doc_categories WHERE parent_id = ? AND deleted_at IS NULL))')
+      args.push(input.categoryId, input.categoryId)
+    }
+    const rows = (
+      await db.execute(
+        `SELECT d.id, d.name, d.ext, d.storage_key, d.created_at, c.name AS cat_name, p.name AS parent_name
+         FROM documents d JOIN doc_categories c ON c.id = d.category_id
+         LEFT JOIN doc_categories p ON p.id = c.parent_id
+         WHERE ${where.join(' AND ')} ORDER BY d.created_at ASC LIMIT 300`,
+        args,
+      )
+    ).rows as unknown as DocRow[]
+    if (!rows.length) throw new AiError(404, '这个范围内还没有文档')
+
+    const parts: string[] = []
+    for (const row of rows) {
+      const text = row.storage_key ? await docText(docsDir, row) : null
+      const head = text ? text.slice(0, 600).replace(/\n+/g, ' ') : '（无法提取文本）'
+      parts.push(`- [${row.id}] 《${row.name}》（${row.ext}，${refLabel(row)}，创建于 ${new Date(Number(row.created_at)).toISOString().slice(0, 10)}）\n  ${head}`)
+    }
+    const corpus = parts.join('\n')
+
+    const answer = await chatOnce(
+      s,
+      [
+        {
+          role: 'system',
+          content: `你是知识库分析助手。基于给定的文档清单与各自开头内容，输出一份结构化的知识库总览。用中文、Markdown。严格包含以下小节：
+## 主题分布
+按主题归类这些文档（3~6 个主题），每个主题列出归属文档名。
+## 时间线
+按创建时间梳理文档脉络，指出不同阶段关注点的变化。
+## 关键概念
+提取 8~15 个跨文档反复出现的核心概念，每个一句话解释。
+## 交叉关联
+指出 3~6 组内容相关、可以互相参考的文档，说明关联点。
+## 建议下一步
+基于内容缺口，给出 3~5 条整理或补充建议。
+只依据给定信息，不要编造文档里没有的内容。`,
+        },
+        { role: 'user', content: `【文档清单】\n${corpus}` },
+      ],
+      { maxTokens: 4000, temperature: 0.3 },
+    )
+    return ok(c, { answer, docCount: rows.length, readableCount: rows.filter((r) => r.storage_key).length })
+  })
+
+  return app
+}
+
+export type AiCtx = Context

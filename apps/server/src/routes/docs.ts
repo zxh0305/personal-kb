@@ -4,6 +4,7 @@ import {
   ALLOWED_DOC_EXT,
   DocCategoryInput,
   DocCategoryPatch,
+  DocCreateInput,
   DocListQuery,
   DocUpdateInput,
   MAX_UPLOAD_BYTES,
@@ -367,6 +368,14 @@ export function docRoutes(db: Client, docsDir: string) {
       args.push(`%${q.q}%`)
     }
     if (q.starred) where.push(' AND d.starred = 1')
+    if (q.ext) {
+      // 预定义组：office = doc/docx/ppt/pptx；其余按精确扩展名（可逗号分隔多个）
+      const exts = q.ext === 'office' ? ['doc', 'docx', 'ppt', 'pptx'] : q.ext.split(',').map((e) => e.trim()).filter(Boolean)
+      if (exts.length) {
+        where.push(` AND d.ext IN (${exts.map(() => '?').join(', ')})`)
+        args.push(...exts)
+      }
+    }
     if (q.categoryId === 'none') {
       where.push(' AND 0')
     } else if (q.categoryId) {
@@ -461,6 +470,27 @@ export function docRoutes(db: Client, docsDir: string) {
     )
     if (r.rowsAffected === 0) throw notFound('文档')
     return ok(c, { viewedAt: now })
+  })
+
+  /** 新建空白 Markdown 文档（可在应用内直接编辑） */
+  app.post('/create', async (c) => {
+    const input = parse(DocCreateInput, await c.req.json().catch(() => ({})))
+    const cat = await db.execute('SELECT id FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [input.categoryId])
+    if (!cat.rows.length) throw notFound('目标分类')
+    const id = newId('doc')
+    const storageKey = `${id}.md`
+    const content = input.content || `# ${input.name}\n\n`
+    const bytes = Buffer.from(content, 'utf8')
+    await writeFile(join(docsDir, storageKey), bytes)
+    const now = Date.now()
+    await db.execute(
+      `INSERT INTO documents(id, name, category_id, ext, mime, size_bytes, storage_key, page_count,
+                             starred, last_viewed_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'md', ?, ?, ?, NULL, 0, NULL, ?, ?)`,
+      [id, input.name, input.categoryId, MIME.md, bytes.length, storageKey, now, now],
+    )
+    const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
+    return ok(c, toDoc(r.rows[0]), 201)
   })
 
   app.post('/upload', async (c) => {

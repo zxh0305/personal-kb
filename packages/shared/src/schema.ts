@@ -236,8 +236,17 @@ export type DocUpdateInput = z.infer<typeof DocUpdateInput>
 export const DocListQuery = PagedQuery.extend({
   q: z.string().max(100).optional(),
   categoryId: z.union([Id, z.literal('none')]).optional(),
+  /** 按文件类型筛选：pdf / docx / pptx / md … 或 office / sheet 这类预定义组 */
+  ext: z.string().max(20).optional(),
   sort: DocSort.default('modified'),
   starred: z.coerce.boolean().optional(),
+})
+
+/** 新建空白文档（直接在知识库里写 Markdown，不必先在本地建文件再上传） */
+export const DocCreateInput = z.object({
+  name: z.string().trim().min(1, '请填写文档名称').max(120),
+  categoryId: Id,
+  content: z.string().max(2_000_000).default(''),
 })
 export type DocListQuery = z.infer<typeof DocListQuery>
 
@@ -309,6 +318,47 @@ export interface SearchResults {
   documents: DocumentDtoWithSnippet[]
 }
 
+/* ---------- AI 洞察 ---------- */
+
+export interface AiSettingsDto {
+  baseUrl: string
+  model: string
+  hasKey: boolean
+  /** 掩码后的 Key，如 sk-1…abcd */
+  maskedKey: string
+}
+
+/** 问答参考的来源文档 */
+export interface AiRef {
+  n: number
+  id: string
+  name: string
+  ext: string
+  category: string
+  readable: boolean
+}
+
+/** SSE 事件（/ai/ask 流式返回） */
+export type AiStreamEvent =
+  | { type: 'refs'; refs: AiRef[] }
+  | { type: 'delta'; text: string }
+  | { type: 'reasoning'; text: string }
+  | { type: 'usage'; promptTokens: number; completionTokens: number }
+  | { type: 'done' }
+  | { type: 'aborted' }
+  | { type: 'error'; message: string }
+
+export type AiAnalysisKind = 'summary' | 'keypoints' | 'outline' | 'terms' | 'action'
+
+export interface AiDocOption {
+  id: string
+  name: string
+  ext: DocExt
+  sizeBytes: number
+  categoryPath: string
+  readable: boolean
+}
+
 /* ---------- 设置 ---------- */
 
 export const Settings = z.object({
@@ -337,6 +387,7 @@ export type ErrorCode =
   | 'FILE_TOO_LARGE'
   | 'UNSUPPORTED_TYPE'
   | 'NO_ENGINE'
+  | 'AI_ERROR'
   | 'INTERNAL'
 
 export const PAGE_SIZES = {

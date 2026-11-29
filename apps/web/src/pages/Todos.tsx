@@ -145,6 +145,13 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
     onError: (e: Error) => toast.error(e.message),
   })
 
+  /** 拖拽排序：把整个面板的当前顺序写回（手动顺序优先于时间/优先级规则） */
+  const reorder = useMutation({
+    mutationFn: (ids: string[]) => api.post('/todos/reorder', { ids }),
+    onSuccess: () => invalidate(),
+    onError: (e: Error) => toast.error(e.message),
+  })
+
   const delList = useMutation({
     mutationFn: ({ id, moveTo }: { id: string; moveTo?: string }) =>
       api.del(`/todos/lists/${id}${moveTo ? `?moveTo=${moveTo}` : ''}`),
@@ -231,6 +238,43 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
     }
     return groups
   }, [view, openItems])
+
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [overId, setOverId] = useState<string | null>(null)
+
+  /** 可拖拽面板：每个 row 带拖拽处理；drop 到目标行时重排并持久化 */
+  const dragPropsFor = (items: TodoDto[]) => (t: TodoDto) => ({
+    draggable: true,
+    onDragStart: (e: React.DragEvent) => {
+      setDragId(t.id)
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('text/plain', t.id)
+    },
+    onDragOver: (e: React.DragEvent) => {
+      e.preventDefault()
+      if (overId !== t.id) setOverId(t.id)
+    },
+    onDragLeave: () => setOverId((v) => (v === t.id ? null : v)),
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault()
+      setOverId(null)
+      const from = dragId
+      setDragId(null)
+      if (!from || from === t.id) return
+      const ids = items.map((x) => x.id)
+      const fi = ids.indexOf(from)
+      const ti = ids.indexOf(t.id)
+      if (fi === -1 || ti === -1) return
+      ids.splice(fi, 1)
+      ids.splice(ti, 0, from)
+      reorder.mutate(ids)
+    },
+    onDragEnd: () => {
+      setDragId(null)
+      setOverId(null)
+    },
+    dragOver: overId === t.id && dragId !== t.id,
+  })
 
   const renderRow = (t: TodoDto) => (
     <TodoRow
@@ -384,7 +428,27 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
             <div className={`grid items-start gap-4 ${showSplit ? 'lg:grid-cols-2' : ''}`}>
               {showSplit ? (
                 <>
-                  <Panel title="进行中" count={openItems.length} tone="blue" empty={EMPTY.open} items={openItems} renderRow={renderRow} />
+                  <Panel
+                    title="进行中"
+                    count={openItems.length}
+                    tone="blue"
+                    empty={EMPTY.open}
+                    items={openItems}
+                    renderRow={renderRow}
+                    renderDraggableRow={(t) => (
+                      <TodoRow
+                        todo={t}
+                        lists={lists.data ?? []}
+                        selected={selectedId === t.id}
+                        onToggle={() => toggle.mutate(t)}
+                        onEdit={() => setEditing(t)}
+                        onSetDue={() => setDueTarget(t)}
+                        onMove={(listId) => move.mutate({ id: t.id, listId })}
+                        onDelete={() => setPendingDelete(t)}
+                        dragProps={dragPropsFor(openItems)(t)}
+                      />
+                    )}
+                  />
                   <Panel
                     title="已完成"
                     count={doneItems.length}
@@ -500,6 +564,7 @@ function Panel({
   empty,
   renderRow,
   footer,
+  renderDraggableRow,
 }: {
   title: string
   count: number
@@ -507,6 +572,8 @@ function Panel({
   items: TodoDto[]
   empty: { title: string; hint: string }
   renderRow: (t: TodoDto) => React.ReactNode
+  /** 可拖拽版本（进行中面板）；传入则用它渲染 */
+  renderDraggableRow?: (t: TodoDto) => React.ReactNode
   footer?: React.ReactNode
 }) {
   return (
@@ -520,7 +587,7 @@ function Panel({
         {items.length === 0 ? (
           <EmptyState title={empty.title} hint={empty.hint} icon={<CheckSquare size={20} />} />
         ) : (
-          <ul>{items.map((t) => <li key={t.id} className="rise-in">{renderRow(t)}</li>)}</ul>
+          <ul>{items.map((t) => <li key={t.id} className="rise-in">{(renderDraggableRow ?? renderRow)(t)}</li>)}</ul>
         )}
       </div>
       {footer && <div className="border-t border-line px-4 py-2.5 text-center">{footer}</div>}
