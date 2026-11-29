@@ -307,7 +307,7 @@ test('删除分类连带：子分类与文档一并删除且文件移除', async
   assert.equal(data.removedCategories, tech.children.length + 1, '子分类一并删除')
 
   // 子分类已被删除（categories 接口不再返回）
-  const catsAfter = (await call('GET', '/api/library/categories')).json!.data as { id: string; name: string }[]
+  const catsAfter = (await call('GET', '/api/library/categories')).json!.data as { id: string; name: string; parentId: string | null }[]
   assert.ok(!catsAfter.some((c) => c.id === tech.id), '顶级分类应已删除')
   assert.ok(!catsAfter.some((c) => c.parentId === tech.id), '子分类应已删除')
   const gone = (await call('GET', `/api/library/public/${doc.id}/text`))

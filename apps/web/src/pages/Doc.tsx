@@ -228,13 +228,12 @@ function openInApp(d: DocumentDto) {
 function Viewer({ doc }: { doc: DocumentDto }) {
   switch (doc.ext) {
     case 'pdf':
-      return <PdfViewer doc={doc} />
+      return <PdfViewer url={`/api/library/public/${doc.id}/file`} pageCountHint={doc.pageCount} />
     case 'doc':
     case 'docx':
-      return <DocxViewer doc={doc} />
     case 'ppt':
     case 'pptx':
-      return <PptxViewer doc={doc} />
+      return <OfficeViewer doc={doc} />
     default:
       return <TextViewer doc={doc} />
   }
@@ -252,14 +251,78 @@ function Unavailable({ message }: { message: string }) {
   )
 }
 
+/* ---------- Office：优先 LibreOffice 高保真 PDF，缺失时按格式降级 ---------- */
+
+function OfficeViewer({ doc }: { doc: DocumentDto }) {
+  const [state, setState] = useState<
+    { s: 'trying' } | { s: 'pdf'; url: string } | { s: 'fallback'; note: string }
+  >({ s: 'trying' })
+
+  useEffect(() => {
+    let cancelled = false
+    let blobUrl: string | null = null
+    setState({ s: 'trying' })
+    ;(async () => {
+      try {
+        const res = await fetch(`/api/library/public/${doc.id}/render`)
+        const ct = res.headers.get('content-type') ?? ''
+        if (res.ok && ct.includes('pdf')) {
+          const blob = await res.blob()
+          blobUrl = URL.createObjectURL(blob)
+          if (!cancelled) setState({ s: 'pdf', url: blobUrl })
+          return
+        }
+        const j = (await res.json().catch(() => null)) as { error?: { message?: string } } | null
+        if (!cancelled)
+          setState({ s: 'fallback', note: j?.error?.message ?? '高保真渲染不可用，使用内置渲染器。' })
+      } catch {
+        if (!cancelled) setState({ s: 'fallback', note: '' })
+      }
+    })()
+    return () => {
+      cancelled = true
+      if (blobUrl) URL.revokeObjectURL(blobUrl)
+    }
+  }, [doc.id])
+
+  if (state.s === 'trying')
+    return (
+      <div className="card min-h-[420px] p-8">
+        <LoadingBlock rows={6} label="正在准备高保真渲染（LibreOffice 转换）…" />
+      </div>
+    )
+  if (state.s === 'pdf') return <PdfViewer url={state.url} pageCountHint={doc.pageCount} />
+
+  // 降级路径
+  const hint = state.note ? `${state.note}` : ''
+  if (doc.ext === 'pptx') {
+    return (
+      <div className="flex flex-col gap-2">
+        {hint && (
+          <div className="rounded-xl border border-warn/40 bg-warn-soft px-4 py-2.5 text-[12.5px] text-[#8a6100] dark:text-warn">
+            {hint} 以下为内置渲染器还原的文字版式（ fidelity 有限）。
+          </div>
+        )}
+        <PptxViewer doc={doc} />
+      </div>
+    )
+  }
+  if (doc.ext === 'docx') return <DocxViewer doc={doc} />
+  return (
+    <Unavailable
+      message={`老版 .${doc.ext}（二进制格式）暂不支持内嵌预览；${hint || ''} 请点击右上角「下载」或「用其它应用打开」后查看。安装 LibreOffice 后可获得高保真预览。`}
+    />
+  )
+}
+
 /* ---------- PDF ---------- */
 
-function PdfViewer({ doc }: { doc: DocumentDto }) {
+function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number | null }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [page, setPage] = useState(1)
-  const [pages, setPages] = useState<number>(doc.pageCount ?? 0)
+  const [pages, setPages] = useState<number>(pageCountHint ?? 0)
   const [scale, setScale] = useState(1)
   const [rendering, setRendering] = useState(true)
   const pdfRef = useRef<{ getPage: (n: number) => Promise<any>; numPages: number } | null>(null)
@@ -274,7 +337,7 @@ function PdfViewer({ doc }: { doc: DocumentDto }) {
         const pdfjs = await import('pdfjs-dist')
         const workerUrl = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
         pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
-        const loading = pdfjs.getDocument({ url: `/api/library/public/${doc.id}/file`, withCredentials: false })
+        const loading = pdfjs.getDocument({ url, withCredentials: false })
         const pdf = await loading.promise
         if (cancelled) return
         pdfRef.current = pdf as never
@@ -288,7 +351,7 @@ function PdfViewer({ doc }: { doc: DocumentDto }) {
     return () => {
       cancelled = true
     }
-  }, [doc.id])
+  }, [url])
 
   // 渲染当前页
   useEffect(() => {

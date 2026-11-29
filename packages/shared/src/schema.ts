@@ -307,6 +307,7 @@ export type ErrorCode =
   | 'CONFLICT'
   | 'FILE_TOO_LARGE'
   | 'UNSUPPORTED_TYPE'
+  | 'NO_ENGINE'
   | 'INTERNAL'
 
 export const PAGE_SIZES = {

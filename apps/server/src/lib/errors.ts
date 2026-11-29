@@ -2,12 +2,12 @@ import type { Context } from 'hono'
 import type { ErrorCode } from '@zhiji/shared'
 
 export class ApiError extends Error {
-  status: 400 | 404 | 409 | 413 | 415 | 500
+  status: 400 | 404 | 409 | 413 | 415 | 500 | 503
   code: ErrorCode
   details?: unknown
 
   constructor(
-    status: 400 | 404 | 409 | 413 | 415 | 500,
+    status: 400 | 404 | 409 | 413 | 415 | 500 | 503,
     code: ErrorCode,
     message: string,
     details?: unknown,

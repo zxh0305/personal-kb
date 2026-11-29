@@ -14,9 +14,14 @@ import {
   type DocumentDto,
 } from '@zhiji/shared'
 import type { Client } from '@libsql/client'
-import { createReadStream, statSync } from 'node:fs'
-import { readFile, unlink, writeFile } from 'node:fs/promises'
-import { extname, join } from 'node:path'
+import { createReadStream, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { readFile, unlink, writeFile, mkdir, rename, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { execFile, execSync } from 'node:child_process'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+import { basename, dirname, extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { ApiError, conflict, notFound, ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
@@ -77,6 +82,68 @@ export function countPdfPages(buf: Buffer): number | null {
   if (matches.length) return matches.length
   const count = text.match(/\/Count\s+(\d+)/)
   return count ? Number(count[1]) : null
+}
+
+/**
+ * 可选增强：LibreOffice 高保真渲染（ppt/pptx/doc/docx → PDF）。
+ * 非硬依赖——机器上没装时端点返回 503，前端自动退回内置渲染器；
+ * 项目 clone 后开箱即用，装了 LibreOffice（或设 ZHIJI_SOFFICE）自动升级保真度。
+ */
+let sofficeCache: string | null | undefined
+function findSoffice(): string | null {
+  if (sofficeCache !== undefined) return sofficeCache
+  const candidates = [
+    process.env.ZHIJI_SOFFICE,
+    'soffice',
+    '/Applications/LibreOffice.app/Contents/MacOS/soffice',
+    '/usr/bin/soffice',
+    '/usr/local/bin/soffice',
+  ].filter(Boolean) as string[]
+  for (const c of candidates) {
+    try {
+      execSync(`"${c}" --version`, { stdio: 'ignore', timeout: 20_000 })
+      sofficeCache = c
+      return c
+    } catch {}
+  }
+  sofficeCache = null
+  return null
+}
+
+const renderLocks = new Map<string, Promise<string>>()
+
+/**
+ * 生成 fontconfig 配置：把系统字体目录（macOS 的 Hiragino/STHeiti/PingFang、
+ * Linux 常规目录）纳入扫描范围，否则 headless 转换时中文渲染为空白。
+ * 返回 FONTCONFIG_FILE 的路径（存在即复用，首次生成）。
+ */
+function ensureFontconfig(previewDir: string): string {
+  const confDir = join(previewDir, 'fontconfig')
+  const confPath = join(confDir, 'fonts.conf')
+  if (!existsSync(confPath)) {
+    const home = process.env.HOME ?? ''
+    const candidates = [
+      '/System/Library/Fonts',
+      '/System/Library/Fonts/Supplemental',
+      '/Library/Fonts',
+      join(home, 'Library/Fonts'),
+      '/usr/share/fonts',
+      '/usr/local/share/fonts',
+      join(home, '.fonts'),
+    ].filter((dir) => dir && existsSync(dir))
+    const dirs = candidates.map((d) => `  <dir>${d}</dir>`).join('\n')
+    const cacheDir = join(confDir, 'cache')
+    const conf = `<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+${dirs}
+  <cachedir>${cacheDir}</cachedir>
+</fontconfig>
+`
+    mkdirSync(confDir, { recursive: true })
+    writeFileSync(confPath, conf, 'utf8')
+  }
+  return confPath
 }
 
 export function docRoutes(db: Client, docsDir: string) {
@@ -412,6 +479,75 @@ export function docRoutes(db: Client, docsDir: string) {
         'content-length': String(size),
         'content-disposition': disposition,
         'cache-control': 'private, max-age=0, must-revalidate',
+        'x-content-type-options': 'nosniff',
+      },
+    })
+  })
+
+  /** 高保真预览：soffice 转 PDF，缓存 data/preview/<id>.pdf */
+  app.get('/public/:id/render', async (c) => {
+    const id = c.req.param('id')
+    const r = await db.execute('SELECT ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!r.rows.length) throw notFound('文档')
+    const row = r.rows[0]
+    const ext = String(row.ext)
+    if (!['pptx', 'ppt', 'doc', 'docx'].includes(ext)) {
+      throw new ApiError(415, 'UNSUPPORTED_TYPE', `${ext.toUpperCase()} 无需转换（已内置预览）`)
+    }
+    if (!row.storage_key) {
+      throw new ApiError(404, 'NOT_FOUND', '这是示例数据，未附带文件本体；上传真实文件后即可预览')
+    }
+    const src = join(docsDir, String(row.storage_key))
+    if (!existsSync(src)) {
+      throw new ApiError(404, 'NOT_FOUND', '文件本体不存在，可能已被移动或删除')
+    }
+    const soffice = findSoffice()
+    if (!soffice) {
+      throw new ApiError(503, 'NO_ENGINE', '未检测到 LibreOffice，高保真渲染不可用；前端将使用内置渲染器。')
+    }
+
+    const previewDir = join(dirname(docsDir), 'preview')
+    const cachePath = join(previewDir, `${id}.pdf`)
+    if (!existsSync(cachePath)) {
+      const existing = renderLocks.get(id)
+      const job = (async () => {
+        await mkdir(previewDir, { recursive: true })
+        const tmpOut = join(previewDir, `tmp-${id}`)
+        await mkdir(tmpOut, { recursive: true })
+        const fcFile = ensureFontconfig(previewDir)
+        try {
+          await execFileAsync(
+            soffice,
+            ['--headless', '--norestore', `-env:UserInstallation=file://${tmpOut}/profile`, '--convert-to', 'pdf', '--outdir', tmpOut, src],
+            { timeout: 180_000, env: { ...process.env, FONTCONFIG_FILE: fcFile } },
+          )
+          // LibreOffice 以输入文件名命名输出；src 是绝对路径，必须取 basename
+          const produced = tmpOut + '/' + basename(src).replace(/\.\w+$/, '') + '.pdf'
+          if (!existsSync(produced)) throw new Error('转换未产出 PDF')
+          await rename(produced, cachePath)
+        } finally {
+          await rm(tmpOut, { recursive: true, force: true }).catch(() => {})
+        }
+        return cachePath
+      })().finally(() => renderLocks.delete(id))
+      if (existing) await existing
+      else {
+        try {
+          await job
+        } catch (e) {
+          throw new ApiError(500, 'INTERNAL', `转换失败：${String((e as Error).message ?? e).slice(0, 200)}`)
+        }
+      }
+    }
+
+    const stat = statSync(cachePath)
+    const body = Readable.toWeb(createReadStream(cachePath)) as unknown as ReadableStream
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-length': String(stat.size),
+        'cache-control': 'private, max-age=3600',
         'x-content-type-options': 'nosniff',
       },
     })
