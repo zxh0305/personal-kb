@@ -31,6 +31,7 @@ export async function openDb({ dbPath, docsDir }: OpenDbOptions): Promise<DbHand
   await db.execute('PRAGMA foreign_keys = ON')
   await db.execute('PRAGMA busy_timeout = 5000')
   await migrate(db)
+  await ensureInbox(db)
 
   return {
     db,
@@ -63,6 +64,25 @@ async function migrate(db: Db) {
     ])
     console.log(`[db] applied ${file}`)
   }
+}
+
+/** 收件箱清单：快速捕获的默认去向。幂等创建，保证恰有一个。 */
+async function ensureInbox(db: Db) {
+  const r = await db.execute('SELECT id FROM todo_lists WHERE is_inbox = 1 AND deleted_at IS NULL LIMIT 1')
+  if (r.rows.length) return
+  const now = Date.now()
+  // 旧库里若没有收件箱：把最靠前的清单升格为收件箱，避免凭空多出一个清单
+  const first = await db.execute(
+    'SELECT id FROM todo_lists WHERE deleted_at IS NULL ORDER BY sort_order, created_at LIMIT 1',
+  )
+  if (first.rows.length) {
+    await db.execute('UPDATE todo_lists SET is_inbox = 1, sort_order = -100 WHERE id = ?', [String(first.rows[0].id)])
+    return
+  }
+  await db.execute(
+    "INSERT INTO todo_lists(id, name, color, sort_order, is_inbox, created_at, updated_at) VALUES (?, '收件箱', '#5f6b7d', -100, 1, ?, ?)",
+    [`lst_inbox_${now}`, now, now],
+  )
 }
 
 /** 当前 schema 版本（已应用迁移文件数量） */

@@ -13,7 +13,7 @@
     "build": "pnpm -C apps/web build",
     "start": "NODE_ENV=production node apps/server/src/main.ts",
     "prototype": "node scripts/serve-prototype.mjs",
-    "test": "node --test apps/server/test/*.test.ts",
+    "test": "node --test apps/server/test/*.test.ts packages/shared/test/*.test.ts",
     "seed": "node apps/server/scripts/seed.ts",
     "backup": "bash scripts/backup.sh"
   }

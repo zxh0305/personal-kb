@@ -119,7 +119,7 @@ export function noteRoutes(db: Client) {
     }
 
     const sets: string[] = []
-    const args: unknown[] = []
+    const args: (string | number | null)[] = []
     if (input.name !== undefined) (sets.push('name = ?'), args.push(input.name))
     if (input.parentId !== undefined) (sets.push('parent_id = ?'), args.push(input.parentId))
     if (input.sortOrder !== undefined) (sets.push('sort_order = ?'), args.push(input.sortOrder))
@@ -166,7 +166,7 @@ export function noteRoutes(db: Client) {
   app.get('/', async (c) => {
     const q = parse(NoteListQuery, c.req.query())
     const sql: string[] = []
-    const args: unknown[] = []
+    const args: (string | number | null)[] = []
     if (q.q) {
       sql.push(' AND (n.title LIKE ? OR n.content LIKE ?)')
       args.push(`%${q.q}%`, `%${q.q}%`)
@@ -233,8 +233,8 @@ export function noteRoutes(db: Client) {
       if (!f.rows.length) throw notFound('目标文件夹')
     }
     const sets: string[] = []
-    const args: unknown[] = []
-    const push = (col: string, v: unknown) => {
+    const args: (string | number | null)[] = []
+    const push = (col: string, v: string | number | null) => {
       sets.push(`${col} = ?`)
       args.push(v)
     }
@@ -269,6 +269,43 @@ export function noteRoutes(db: Client) {
       moved += r.rowsAffected
     }
     return ok(c, { moved })
+  })
+
+  /** 按标题精确查找（双链跳转用） */
+  app.get('/by-title', async (c) => {
+    const { title } = parse(z.object({ title: z.string().trim().min(1).max(120) }), c.req.query())
+    const r = await db.execute(`${NOTE_SELECT} AND n.title = ? ORDER BY n.updated_at DESC LIMIT 1`, [title])
+    if (!r.rows.length) throw notFound('笔记')
+    return ok(c, toNote(r.rows[0]))
+  })
+
+  /** 软删除恢复 */
+  app.post('/:id/restore', async (c) => {
+    const id = c.req.param('id')
+    const now = Date.now()
+    const r = await db.execute(
+      'UPDATE notes SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL',
+      [now, id],
+    )
+    if (r.rowsAffected === 0) throw notFound('笔记')
+    const row = await db.execute(`${NOTE_SELECT} AND n.id = ?`, [id])
+    return ok(c, toNote(row.rows[0]))
+  })
+
+  /** 反向链接：正文中包含 [[当前笔记标题]] 的其它笔记 */
+  app.get('/:id/backlinks', async (c) => {
+    const id = c.req.param('id')
+    const self = await db.execute('SELECT title FROM notes WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!self.rows.length) throw notFound('笔记')
+    const title = String(self.rows[0].title)
+    const escaped = title.replace(/[%_]/g, (ch) => `\\${ch}`)
+    const rows = await db.execute(
+      `SELECT n.id, n.title, n.updated_at FROM notes n
+       WHERE n.deleted_at IS NULL AND n.id != ? AND n.content LIKE ? ESCAPE '\\'
+       ORDER BY n.updated_at DESC LIMIT 20`,
+      [id, `%[[${escaped}]]%`],
+    )
+    return ok(c, rows.rows.map((row) => ({ id: String(row.id), title: String(row.title), updatedAt: Number(row.updated_at) })))
   })
 
   app.delete('/:id', async (c) => {

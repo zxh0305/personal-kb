@@ -105,7 +105,7 @@ export function Dropdown({ trigger, children, align = 'left', className = '', tr
           <div
             ref={menuRef}
             role="menu"
-            className="fixed z-[110] overflow-y-auto rounded-xl border border-line bg-white p-1.5 shadow-pop scrollbar-thin"
+            className="fixed z-[110] overflow-y-auto rounded-xl border border-line bg-card p-1.5 shadow-pop scrollbar-thin"
             style={
               pos
                 ? { top: pos.top, left: pos.left, maxHeight: pos.maxHeight }
@@ -135,7 +135,7 @@ export function MenuItem({ children, onClick, danger, icon, active }: MenuItemPr
       role="menuitem"
       onClick={onClick}
       className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] whitespace-nowrap transition-colors ${
-        danger ? 'text-danger hover:bg-danger-soft' : active ? 'text-brand font-medium' : 'text-ink-2 hover:bg-[#f5f7fb] hover:text-brand'
+        danger ? 'text-danger hover:bg-danger-soft' : active ? 'text-brand font-medium' : 'text-ink-2 hover:bg-raise hover:text-brand'
       }`}
     >
       {icon && <span className="flex w-4 justify-center opacity-80">{icon}</span>}
@@ -151,7 +151,7 @@ export function MenuDivider() {
 /** 下拉触发器外观（清单选择 / 排序 / 筛选） */
 export function ChipTrigger({ children }: { children: ReactNode }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-lg bg-[#f4f6fa] px-2.5 py-1.5 text-xs text-ink-2 hover:text-brand">
+    <span className="inline-flex items-center gap-1 rounded-lg bg-raise px-2.5 py-1.5 text-xs text-ink-2 hover:text-brand">
       {children}
     </span>
   )

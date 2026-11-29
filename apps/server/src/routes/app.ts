@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import {
   APP_TZ,
+  startOfWeek,
   PAGE_SIZES,
   SettingsPatch,
   startOfDayOf,
@@ -14,6 +15,7 @@ import type { Client } from '@libsql/client'
 import { ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
 import { getSetting, setSetting } from '../lib/repo.ts'
+import { toTodo, viewWhere } from './todos.ts'
 
 const CATEGORY_META: Record<string, string> = {
   技术文档: '架构 / 接口 / 设计说明',
@@ -50,27 +52,19 @@ export function appRoutes(db: Client, dataDir: string) {
     const PAGE = 5
     const todayQuery = await db.execute(
       `SELECT t.id, t.title, t.note, t.list_id, l.name AS list_name, t.priority, t.due_at,
-              t.done, t.completed_at, t.created_at, t.updated_at
+              t.done, t.completed_at, t.recurrence, t.created_at, t.updated_at
        FROM todos t JOIN todo_lists l ON l.id = t.list_id
        WHERE t.deleted_at IS NULL AND l.deleted_at IS NULL AND t.done = 0
          AND t.due_at IS NOT NULL AND t.due_at < ?
        ORDER BY t.due_at ASC LIMIT ?`,
       [startOfDayOf(now) + 86_400_000, PAGE_SIZES.home],
     )
-    const todayTodos: TodoDto[] = todayQuery.rows.map((row) => ({
-      id: String(row.id),
-      title: String(row.title),
-      note: row.note == null ? null : String(row.note),
-      listId: String(row.list_id),
-      listName: String(row.list_name),
-      priority: row.priority === 'high' ? 'high' : 'normal',
-      dueAt: row.due_at == null ? null : Number(row.due_at),
-      done: Number(row.done) === 1,
-      completedAt: row.completed_at == null ? null : Number(row.completed_at),
-      createdAt: Number(row.created_at),
-      updatedAt: Number(row.updated_at),
-    }))
+    const todayTodos: TodoDto[] = todayQuery.rows.map(toTodo)
 
+    const weekDoneRow = await db.execute(
+      'SELECT COUNT(*) AS n FROM todos WHERE deleted_at IS NULL AND done = 1 AND completed_at >= ?',
+      [startOfWeek()],
+    )
     const dueSoonRow = await db.execute(
       'SELECT COUNT(*) AS n FROM todos WHERE deleted_at IS NULL AND done = 0 AND due_at IS NOT NULL AND due_at < ?',
       [startOfDayOf(now) + 3 * 86_400_000],
@@ -107,6 +101,7 @@ export function appRoutes(db: Client, dataDir: string) {
 
     const data: OverviewDto = {
       timeZone: APP_TZ,
+      weeklyCompleted: Number(weekDoneRow.rows[0].n),
       greeting: greeting(now, nickname),
       nickname,
       counts: {
@@ -174,7 +169,7 @@ export function appRoutes(db: Client, dataDir: string) {
 
     const todos = await db.execute(
       `SELECT t.id, t.title, t.note, t.list_id, l.name AS list_name, t.priority, t.due_at,
-              t.done, t.completed_at, t.created_at, t.updated_at
+              t.done, t.completed_at, t.recurrence, t.created_at, t.updated_at
        FROM todos t JOIN todo_lists l ON l.id = t.list_id
        WHERE t.deleted_at IS NULL AND l.deleted_at IS NULL AND t.title LIKE ?
        ORDER BY t.done ASC, t.updated_at DESC LIMIT 10`,
@@ -198,19 +193,7 @@ export function appRoutes(db: Client, dataDir: string) {
 
     const data: SearchResults = {
       q,
-      todos: todos.rows.map((row) => ({
-        id: String(row.id),
-        title: String(row.title),
-        note: row.note == null ? null : String(row.note),
-        listId: String(row.list_id),
-        listName: String(row.list_name),
-        priority: row.priority === 'high' ? 'high' : 'normal',
-        dueAt: row.due_at == null ? null : Number(row.due_at),
-        done: Number(row.done) === 1,
-        completedAt: row.completed_at == null ? null : Number(row.completed_at),
-        createdAt: Number(row.created_at),
-        updatedAt: Number(row.updated_at),
-      })),
+      todos: todos.rows.map(toTodo),
       notes: notes.rows.map((row) => ({
         id: String(row.id),
         title: String(row.title),

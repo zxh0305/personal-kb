@@ -213,3 +213,78 @@ test('同一层级不允许重名（清单 / 文件夹 / 文档分类）', async
   const child = await call('POST', '/api/library/categories', { name: '技术文档', parentId: top.id })
   assert.equal(child.status, 201, '不同层级下同名应允许')
 })
+
+test('收件箱：默认存在、不可删除、未指定清单的待办进入收件箱', async () => {
+  const lists = (await call('GET', '/api/todos/lists')).json!.data as { id: string; name: string; isInbox: boolean }[]
+  const inbox = lists.find((l) => l.isInbox)
+  assert.ok(inbox, '应存在收件箱清单')
+  assert.equal(inbox.name, '收件箱')
+  assert.ok(lists.indexOf(inbox) === 0, '收件箱排在最前')
+
+  const del = await call('DELETE', `/api/todos/lists/${inbox.id}`)
+  assert.equal(del.status, 409)
+
+  const t = (await call('POST', '/api/todos', { title: '无清单待办' })).json!.data as { listId: string }
+  assert.equal(t.listId, inbox.id, '未指定清单时进入收件箱')
+})
+
+test('重复任务：完成时自动生成下一次', async () => {
+  const lists = (await call('GET', '/api/todos/lists')).json!.data as { id: string }[]
+  const created = (await call('POST', '/api/todos', {
+    title: '每周复盘', listId: lists[0].id, dueAt: Date.parse('2026-11-30T16:00:00.000Z'), recurrence: 'weekly',
+  })).json!.data as { id: string; dueAt: number }
+  assert.equal(created.dueAt, Date.parse('2026-11-30T16:00:00.000Z'))
+
+  const done = (await call('PATCH', `/api/todos/${created.id}`, { done: true })).json!.data as {
+    done: boolean; spawned: { dueAt: number } | null
+  }
+  assert.equal(done.done, true)
+  assert.ok(done.spawned, '应生成下一次')
+  assert.equal(done.spawned!.dueAt, Date.parse('2026-12-07T16:00:00.000Z'), '下一次为 +7 天同时刻')
+})
+
+test('软删除可恢复（撤销删除）', async () => {
+  const lists = (await call('GET', '/api/todos/lists')).json!.data as { id: string }[]
+  const t = (await call('POST', '/api/todos', { title: '撤销测试', listId: lists[0].id })).json!.data as { id: string }
+  await call('DELETE', `/api/todos/${t.id}`)
+  assert.equal((await call('GET', `/api/todos/${t.id}`)).status, 404)
+  const restored = (await call('POST', `/api/todos/${t.id}/restore`)).json!.data as { id: string; done: boolean }
+  assert.equal(restored.id, t.id)
+  assert.equal((await call('GET', `/api/todos/${t.id}`)).status, 200)
+})
+
+test('upcoming 视图：仅未完成且有日期，按日期升序', async () => {
+  const rows = (await call('GET', '/api/todos?view=upcoming')).json!.data as { done: boolean; dueAt: number }[]
+  assert.ok(rows.length > 0)
+  assert.ok(rows.every((t) => !t.done && t.dueAt != null))
+  for (let i = 1; i < rows.length; i++) assert.ok(rows[i].dueAt >= rows[i - 1].dueAt, '应按日期升序')
+})
+
+test('笔记反向链接', async () => {
+  const a = (await call('POST', '/api/notes', { title: '链接源头', content: '见 [[目标笔记]] 的说明' })).json!.data as { id: string }
+  const b = (await call('POST', '/api/notes', { title: '目标笔记', content: '正文' })).json!.data as { id: string }
+  const links = (await call('GET', `/api/notes/${b.id}/backlinks`)).json!.data as { id: string; title: string }[]
+  assert.ok(links.some((l) => l.id === a.id), '引用 [[目标笔记]] 的笔记应出现在反向链接')
+  await call('DELETE', `/api/notes/${a.id}`)
+})
+
+test('文档删除后文件保留，可恢复', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
+  const form = new FormData()
+  form.append('file', new File(['# 恢复测试'], '恢复测试.md', { type: 'text/markdown' }))
+  form.append('categoryId', cats[0].id)
+  const doc = (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))).json()).data as { id: string }
+  await call('DELETE', `/api/library/${doc.id}`)
+  const text = await call('GET', `/api/library/public/${doc.id}/text`)
+  assert.equal(text.status, 404, '软删除后文件接口不可见')
+  await call('POST', `/api/library/${doc.id}/restore`)
+  const back = await call('GET', `/api/library/public/${doc.id}/text`)
+  assert.equal(back.status, 200)
+  assert.ok((back.json!.data as { content: string }).content.includes('恢复测试'))
+})
+
+test('overview 返回本周完成数', async () => {
+  const ov = (await call('GET', '/api/overview')).json!.data as { weeklyCompleted: number }
+  assert.equal(typeof ov.weeklyCompleted, 'number')
+  assert.ok(ov.weeklyCompleted > 0, '本周已完成 > 0（测试中标记过完成）')
+})

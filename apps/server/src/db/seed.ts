@@ -61,13 +61,15 @@ export async function seedIfEmpty(db: import('@libsql/client').Client, opts: See
     ['回复客户关于私有化部署的咨询', '工作', 'normal', startToday + 8.75 * 3_600_000, 0, true],
     ['清理下载目录与临时文件', '杂事', 'normal', startToday - 16 * 3_600_000, 0, true],
     ['周五前交季度复盘提纲', '工作', 'high', startToday - day + 2 * 3_600_000, 0, false],
+    ['每周复盘 30 分钟', '工作', 'normal', startToday + day * 5 + 16 * 3_600_000, 0, false],
   ]
   for (const [title, list, priority, dueAt, _x, done] of todos) {
     const id = newId('td')
+    const recurrence = title === '每周复盘 30 分钟' ? 'weekly' : null
     await db.execute(
-      `INSERT INTO todos(id, list_id, title, priority, due_at, done, completed_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, listIds[list], title, priority, dueAt, done ? 1 : 0, done ? dueAt ?? now : null, now, now],
+      `INSERT INTO todos(id, list_id, title, priority, due_at, done, completed_at, recurrence, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, listIds[list], title, priority, dueAt, done ? 1 : 0, done ? dueAt ?? now : null, recurrence, now, now],
     )
   }
 

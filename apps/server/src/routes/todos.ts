@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import {
   newId,
+  nextOccurrence,
   TodoCreateInput,
   TodoListInput,
   TodoListPatch,
@@ -20,11 +21,11 @@ import { ensureDefaultList } from '../lib/repo.ts'
 
 const TODO_SELECT = `
   SELECT t.id, t.title, t.note, t.list_id, l.name AS list_name, t.priority, t.due_at,
-         t.done, t.completed_at, t.created_at, t.updated_at
+         t.done, t.completed_at, t.recurrence, t.created_at, t.updated_at
   FROM todos t JOIN todo_lists l ON l.id = t.list_id
   WHERE t.deleted_at IS NULL AND l.deleted_at IS NULL`
 
-function toTodo(row: Record<string, unknown>): TodoDto {
+export function toTodo(row: Record<string, unknown>): TodoDto {
   return {
     id: String(row.id),
     title: String(row.title),
@@ -35,6 +36,7 @@ function toTodo(row: Record<string, unknown>): TodoDto {
     dueAt: row.due_at == null ? null : Number(row.due_at),
     done: Number(row.done) === 1,
     completedAt: row.completed_at == null ? null : Number(row.completed_at),
+    recurrence: row.recurrence == null ? null : (String(row.recurrence) as 'daily' | 'weekly' | 'monthly'),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   }
@@ -46,13 +48,14 @@ function toList(row: Record<string, unknown>): TodoListDto {
     name: String(row.name),
     color: String(row.color),
     sortOrder: Number(row.sort_order),
+    isInbox: Number(row.is_inbox ?? 0) === 1,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   }
 }
 
 /** 依据视图计算过滤条件（时间边界全部在服务端、按 APP_TZ 计算） */
-export function viewWhere(view: string): { sql: string; args: unknown[] } {
+export function viewWhere(view: string): { sql: string; args: (string | number | null)[] } {
   const now = Date.now()
   switch (view) {
     case 'today': {
@@ -79,6 +82,9 @@ export function viewWhere(view: string): { sql: string; args: unknown[] } {
       return { sql: ' AND t.done = 1', args: [] }
     case 'open':
       return { sql: ' AND t.done = 0', args: [] }
+    case 'upcoming':
+      // 即将到来：未完成且有日期，按日期升序（前端按天分组）
+      return { sql: ' AND t.done = 0 AND t.due_at IS NOT NULL', args: [] }
     default:
       return { sql: '', args: [] }
   }
@@ -103,7 +109,7 @@ export function todoRoutes(db: Client) {
     const r = await db.execute(
       `SELECT l.*,
         (SELECT COUNT(*) FROM todos t WHERE t.list_id = l.id AND t.deleted_at IS NULL AND t.done = 0) AS open_count
-       FROM todo_lists l WHERE l.deleted_at IS NULL ORDER BY l.sort_order, l.created_at`,
+       FROM todo_lists l WHERE l.deleted_at IS NULL ORDER BY l.is_inbox DESC, l.sort_order, l.created_at`,
     )
     return ok(
       c,
@@ -132,7 +138,7 @@ export function todoRoutes(db: Client) {
     const exists = await db.execute('SELECT id FROM todo_lists WHERE id = ? AND deleted_at IS NULL', [id])
     if (!exists.rows.length) throw notFound('清单')
     const fields: string[] = []
-    const args: unknown[] = []
+    const args: (string | number | null)[] = []
     if (input.name !== undefined) {
       fields.push('name = ?')
       args.push(input.name)
@@ -155,8 +161,9 @@ export function todoRoutes(db: Client) {
   app.delete('/lists/:id', async (c) => {
     const id = c.req.param('id')
     const target = c.req.query('moveTo')
-    const exists = await db.execute('SELECT id FROM todo_lists WHERE id = ? AND deleted_at IS NULL', [id])
+    const exists = await db.execute('SELECT id, is_inbox FROM todo_lists WHERE id = ? AND deleted_at IS NULL', [id])
     if (!exists.rows.length) throw notFound('清单')
+    if (Number(exists.rows[0].is_inbox) === 1) throw conflict('收件箱是默认捕获入口，不能删除')
 
     const open = await db.execute(
       'SELECT COUNT(*) AS n FROM todos WHERE list_id = ? AND deleted_at IS NULL',
@@ -197,7 +204,7 @@ export function todoRoutes(db: Client) {
   })
 
   app.get('/views', async (c) => {
-    const views = ['open', 'today', 'week', 'overdue', 'done', 'all'] as const
+    const views = ['open', 'today', 'week', 'upcoming', 'overdue', 'done', 'all'] as const
     const out: Record<string, number> = {}
     for (const v of views) {
       const { sql, args } = viewWhere(v)
@@ -215,16 +222,16 @@ export function todoRoutes(db: Client) {
 
   app.post('/', async (c) => {
     const input = parse(TodoCreateInput, await c.req.json().catch(() => ({})))
-    const list = await db.execute('SELECT id FROM todo_lists WHERE id = ? AND deleted_at IS NULL', [
-      input.listId,
-    ])
+    // 未指定清单 → 收件箱（Things 的 Inbox 捕获语义）
+    const listId = input.listId ?? (await ensureDefaultList(db))
+    const list = await db.execute('SELECT id FROM todo_lists WHERE id = ? AND deleted_at IS NULL', [listId])
     if (!list.rows.length) throw notFound('所属清单')
     const id = newId('td')
     const now = Date.now()
     await db.execute(
-      `INSERT INTO todos(id, list_id, title, note, priority, due_at, done, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-      [id, input.listId, input.title, input.note, input.priority, input.dueAt, now, now],
+      `INSERT INTO todos(id, list_id, title, note, priority, due_at, recurrence, done, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      [id, listId, input.title, input.note, input.priority, input.dueAt, input.recurrence, now, now],
     )
     const r = await db.execute(`${TODO_SELECT} AND t.id = ?`, [id])
     return ok(c, toTodo(r.rows[0]), 201)
@@ -243,8 +250,8 @@ export function todoRoutes(db: Client) {
     }
 
     const sets: string[] = []
-    const args: unknown[] = []
-    const push = (col: string, v: unknown) => {
+    const args: (string | number | null)[] = []
+    const push = (col: string, v: string | number | null) => {
       sets.push(`${col} = ?`)
       args.push(v)
     }
@@ -253,6 +260,7 @@ export function todoRoutes(db: Client) {
     if (input.listId !== undefined) push('list_id', input.listId)
     if (input.priority !== undefined) push('priority', input.priority)
     if (input.dueAt !== undefined) push('due_at', input.dueAt)
+    if (input.recurrence !== undefined) push('recurrence', input.recurrence)
     if (input.done !== undefined) {
       const wasDone = Number(current.rows[0].done) === 1
       push('done', input.done ? 1 : 0)
@@ -264,7 +272,35 @@ export function todoRoutes(db: Client) {
     await db.execute(`UPDATE todos SET ${sets.join(', ')} WHERE id = ?`, args)
 
     const r = await db.execute(`${TODO_SELECT} AND t.id = ?`, [id])
-    return ok(c, toTodo(r.rows[0]))
+    const todo = toTodo(r.rows[0])
+
+    // 重复任务：完成时按规则生成下一次（Todoist 语义）
+    let spawned: TodoDto | null = null
+    if (input.done === true && todo.recurrence && todo.dueAt) {
+      const nextDue = nextOccurrence(todo.dueAt, todo.recurrence, process.env.APP_TZ || 'Asia/Shanghai')
+      const sid = newId('td')
+      await db.execute(
+        `INSERT INTO todos(id, list_id, title, note, priority, due_at, recurrence, done, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        [sid, todo.listId, todo.title, todo.note, todo.priority, nextDue, todo.recurrence, Date.now(), Date.now()],
+      )
+      const sr = await db.execute(`${TODO_SELECT} AND t.id = ?`, [sid])
+      spawned = toTodo(sr.rows[0])
+    }
+    return ok(c, { ...todo, spawned })
+  })
+
+  /** 软删除恢复（撤销删除用） */
+  app.post('/:id/restore', async (c) => {
+    const id = c.req.param('id')
+    const now = Date.now()
+    const r = await db.execute(
+      'UPDATE todos SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL',
+      [now, id],
+    )
+    if (r.rowsAffected === 0) throw notFound('待办')
+    const row = await db.execute(`${TODO_SELECT} AND t.id = ?`, [id])
+    return ok(c, toTodo(row.rows[0]))
   })
 
   app.delete('/:id', async (c) => {

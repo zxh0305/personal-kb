@@ -13,6 +13,7 @@ export function ConfirmDialog({
   busy,
   onCancel,
   onConfirm,
+  children,
 }: {
   open: boolean
   title: string
@@ -21,6 +22,7 @@ export function ConfirmDialog({
   busy?: boolean
   onCancel: () => void
   onConfirm: () => void
+  children?: React.ReactNode
 }) {
   return (
     <Modal
@@ -45,6 +47,7 @@ export function ConfirmDialog({
       }
     >
       <p className="text-[13px] leading-relaxed text-ink-2">{message}</p>
+      {children}
     </Modal>
   )
 }

@@ -38,7 +38,7 @@ export function SyncPage({ navigate }: { navigate: (to: string) => void }) {
               key={t.key}
               onClick={() => setTab(t.key)}
               className={`flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left text-[13.5px] transition-colors ${
-                tab === t.key ? 'bg-brand-soft font-semibold text-brand' : 'text-ink-2 hover:bg-[#f6f8fb]'
+                tab === t.key ? 'bg-brand-soft font-semibold text-brand' : 'text-ink-2 hover:bg-raise'
               }`}
             >
               <t.icon size={15} strokeWidth={1.9} />
@@ -54,7 +54,7 @@ export function SyncPage({ navigate }: { navigate: (to: string) => void }) {
                 <h2 className="card-title mb-1">数据都在你自己的电脑上</h2>
                 <p className="mb-4 text-[13px] leading-relaxed text-ink-2">
                   知记没有服务器，也不需要账号。待办、笔记、文档元数据全部存在一个 SQLite 文件里，上传的文件放在同目录的{' '}
-                  <code className="rounded bg-[#f1f4f9] px-1.5 py-0.5 text-[12px]">docs/</code> 文件夹。拷贝这一个目录，就拷走了全部数据。
+                  <code className="rounded bg-raise px-1.5 py-0.5 text-[12px]">docs/</code> 文件夹。拷贝这一个目录，就拷走了全部数据。
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <InfoTile icon={<Database size={16} />} label="数据库" value={settings?.dataDir ? `${settings.dataDir}/kb.db` : '…'} mono />
@@ -89,7 +89,7 @@ export function SyncPage({ navigate }: { navigate: (to: string) => void }) {
                 ]}
               />
               <p className="mt-3 text-[12px] leading-relaxed text-ink-3">
-                建议写一个定时任务（launchd / cron）每天提交一次；需要恢复时 <code className="rounded bg-[#f1f4f9] px-1 py-0.5">git checkout &lt;commit&gt; -- kb.db docs/</code> 即可。
+                建议写一个定时任务（launchd / cron）每天提交一次；需要恢复时 <code className="rounded bg-raise px-1 py-0.5">git checkout &lt;commit&gt; -- kb.db docs/</code> 即可。
               </p>
             </section>
           )}
@@ -98,8 +98,8 @@ export function SyncPage({ navigate }: { navigate: (to: string) => void }) {
             <section className="card p-6">
               <h2 className="card-title mb-2">手机访问</h2>
               <p className="mb-4 text-[13px] leading-relaxed text-ink-2">
-                服务默认只监听 <code className="rounded bg-[#f1f4f9] px-1.5 py-0.5 text-[12px]">127.0.0.1</code>。若要在同一 Wi-Fi 下用手机打开，需要以
-                <code className="mx-1 rounded bg-[#f1f4f9] px-1.5 py-0.5 text-[12px]">HOST=0.0.0.0</code> 启动：
+                服务默认只监听 <code className="rounded bg-raise px-1.5 py-0.5 text-[12px]">127.0.0.1</code>。若要在同一 Wi-Fi 下用手机打开，需要以
+                <code className="mx-1 rounded bg-raise px-1.5 py-0.5 text-[12px]">HOST=0.0.0.0</code> 启动：
               </p>
               <CodeBlock
                 lines={[
@@ -125,7 +125,7 @@ export function SyncPage({ navigate }: { navigate: (to: string) => void }) {
 
 function InfoTile({ icon, label, value, mono }: { icon: React.ReactNode; label: string; value: string; mono?: boolean }) {
   return (
-    <div className="rounded-xl border border-[#f0f3f9] bg-[#f9fafc] px-4 py-3">
+    <div className="rounded-xl border border-line bg-sunken px-4 py-3">
       <div className="mb-1 flex items-center gap-1.5 text-[11.5px] text-ink-3">
         <span className="text-brand">{icon}</span>
         {label}
@@ -149,7 +149,7 @@ function CodeBlock({ lines }: { lines: string[] }) {
         ))}
       </pre>
       <button
-        className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[11px] text-white/80 hover:bg-white/20"
+        className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-md bg-card/10 px-2 py-1 text-[11px] text-white/80 hover:bg-card/20"
         onClick={() => {
           navigator.clipboard.writeText(lines.join('\n')).then(() => {
             setCopied(true)
@@ -170,11 +170,11 @@ function BackupPanel({ dataDir }: { dataDir?: string }) {
     <>
       <section className="card p-6">
         <h2 className="card-title mb-2">命令行备份</h2>
-        <p className="mb-4 text-[13px] leading-relaxed text-ink-2">在项目目录执行下面的命令，会把数据库和上传文件一起压缩到 <code className="rounded bg-[#f1f4f9] px-1.5 py-0.5 text-[12px]">backups/</code>：</p>
+        <p className="mb-4 text-[13px] leading-relaxed text-ink-2">在项目目录执行下面的命令，会把数据库和上传文件一起压缩到 <code className="rounded bg-raise px-1.5 py-0.5 text-[12px]">backups/</code>：</p>
         <CodeBlock lines={['pnpm backup', '# 产物：backups/zhiji-YYYYmmdd-HHMMSS.tar.gz']} />
         <div className="mt-3 flex items-center gap-2 text-[12px] text-ink-3">
           <Terminal size={13} />
-          恢复：停掉服务 → 解压覆盖 <code className="rounded bg-[#f1f4f9] px-1 py-0.5">{dataDir ?? 'data'}/</code> → 重新启动
+          恢复：停掉服务 → 解压覆盖 <code className="rounded bg-raise px-1 py-0.5">{dataDir ?? 'data'}/</code> → 重新启动
         </div>
       </section>
 

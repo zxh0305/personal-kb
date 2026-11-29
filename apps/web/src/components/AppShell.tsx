@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { getThemePref, setThemePref } from '@/lib/theme'
 import {
   ArrowRight,
   BookOpen,
@@ -7,6 +8,8 @@ import {
   FileUp,
   Home,
   LayoutGrid,
+  Moon,
+  Sun,
   Menu,
   PenLine,
   RefreshCw,
@@ -40,6 +43,35 @@ interface ShellProps {
 
 export function AppShell({ active, children, title, subtitle, actions, maxWidth = 1180 }: ShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [, setThemeTick] = useState(0)
+
+  // Linear 式 g 键跳转：g t → 待办，g n → 笔记，g l → 知识库，g h → 首页，g s → 设置
+  useEffect(() => {
+    let pending = false
+    let timer: ReturnType<typeof setTimeout>
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement).tagName
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || e.metaKey || e.ctrlKey) return
+      if (pending) {
+        const map: Record<string, string> = { t: '/todos', n: '/notes', l: '/library', h: '/', s: '/settings' }
+        const to = map[e.key.toLowerCase()]
+        pending = false
+        clearTimeout(timer)
+        if (to) {
+          e.preventDefault()
+          window.history.pushState({}, '', to)
+          window.dispatchEvent(new Event('zhiji:navigate'))
+        }
+        return
+      }
+      if (e.key.toLowerCase() === 'g' && !e.altKey) {
+        pending = true
+        timer = setTimeout(() => (pending = false), 800)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   const { data: overview } = useOverview()
   const { data: settings } = useSettings()
   const counts = overview?.counts
@@ -81,7 +113,7 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
         ref={drawerRef}
         id="app-drawer"
         data-open={mobileOpen ? 'true' : 'false'}
-        className={`fixed inset-y-0 left-0 z-50 flex w-[248px] shrink-0 flex-col border-r border-line bg-white px-3.5 py-5 transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-[248px] shrink-0 flex-col border-r border-line bg-card px-3.5 py-5 transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
           mobileOpen ? 'translate-x-0 shadow-pop' : '-translate-x-full'
         }`}
       >
@@ -94,7 +126,7 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
             <div className="text-[11px] text-ink-3">Personal Knowledge</div>
           </div>
           <button
-            className="ml-auto rounded-md p-1 text-ink-3 hover:bg-[#f3f5f9] lg:hidden"
+            className="ml-auto rounded-md p-1 text-ink-3 hover:bg-raise lg:hidden"
             onClick={() => setMobileOpen(false)}
             aria-label="关闭导航"
           >
@@ -135,7 +167,7 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
             <a
               key={s.label}
               href={s.href}
-              className="flex items-center justify-between rounded-[9px] px-2.5 py-2 text-[13px] text-ink-2 transition-colors hover:bg-[#f6f8fb]"
+              className="flex items-center justify-between rounded-[9px] px-2.5 py-2 text-[13px] text-ink-2 transition-colors hover:bg-raise"
             >
               <span className="flex items-center gap-2">
                 <span className="text-ink-3">{s.icon}</span>
@@ -145,14 +177,14 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
             </a>
           ))}
           {overview && (
-            <div className="mx-2.5 mt-3 rounded-[10px] bg-[#f9fafc] px-3 py-2.5">
+            <div className="mx-2.5 mt-3 rounded-[10px] bg-sunken px-3 py-2.5">
               <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-3">
                 <span>本地存储</span>
                 <span className="tabular-nums">
                   {fmtBytes(overview.storage.usedBytes)} / {fmtBytes(overview.storage.quotaBytes)}
                 </span>
               </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-[#e8ecf3]">
+              <div className="h-1.5 overflow-hidden rounded-full bg-raise">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#4b8bff] to-[#6f63f5] transition-[width] duration-500"
                   style={{ width: `${Math.min(100, (overview.storage.usedBytes / overview.storage.quotaBytes) * 100).toFixed(1)}%` }}
@@ -163,13 +195,24 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
         </div>
 
         <div className="mt-auto flex items-center gap-2.5 border-t border-line px-2 pt-4">
-          <div className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-[#e8ecf3] text-[12px] font-semibold text-ink-2">
+          <div className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-raise text-[12px] font-semibold text-ink-2">
             {(settings?.nickname ?? '张')[0]}
           </div>
-          <div className="min-w-0 leading-tight">
+          <div className="min-w-0 flex-1 leading-tight">
             <div className="truncate text-[12.5px] font-semibold">{settings?.nickname ?? '…'}</div>
             <div className="text-[11px] text-ink-3">本地存储 · 已保存</div>
           </div>
+          <button
+            className="shrink-0 rounded-lg p-1.5 text-ink-3 transition-colors hover:bg-raise hover:text-ink"
+            title={getThemePref() === 'dark' ? '切换浅色外观' : '切换深色外观'}
+            aria-label="切换外观"
+            onClick={() => {
+              setThemePref(getThemePref() === 'dark' ? 'light' : 'dark')
+              setThemeTick((t) => t + 1)
+            }}
+          >
+            {getThemePref() === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
         </div>
       </aside>
 
@@ -179,7 +222,7 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
           <div className="mx-auto flex items-center gap-3 px-5 py-3 lg:px-9" style={{ maxWidth }}>
             <button
               ref={menuBtnRef}
-              className="rounded-lg border border-line bg-white p-1.5 text-ink-2 lg:hidden"
+              className="rounded-lg border border-line bg-card p-1.5 text-ink-2 lg:hidden"
               onClick={() => setMobileOpen(true)}
               aria-label="打开导航"
               aria-expanded={mobileOpen}
@@ -189,9 +232,9 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
             </button>
             <GlobalSearch />
             <div className="ml-auto flex items-center gap-2">
-              <span className="hidden items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-[11.5px] text-ink-3 xl:flex">
+              <span className="hidden items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1.5 text-[11.5px] text-ink-3 xl:flex">
                 <Command size={12} /> K
-                <span className="text-[#c6cdd8]">/</span>
+                <span className="text-neutral">/</span>
                 <span>快速搜索</span>
               </span>
             </div>
@@ -235,7 +278,7 @@ function NavItem({
       href={href}
       aria-current={active ? 'page' : undefined}
       className={`group relative flex items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13.5px] transition-colors ${
-        active ? 'bg-brand-soft font-semibold text-brand' : 'text-ink-2 hover:bg-[#f4f6fa] hover:text-ink'
+        active ? 'bg-brand-soft font-semibold text-brand' : 'text-ink-2 hover:bg-raise hover:text-ink'
       }`}
     >
       <span className={active ? 'text-brand' : 'text-ink-3 group-hover:text-ink-2'}>{icon}</span>
@@ -296,7 +339,7 @@ function NewMenuInner({ onNewTodo, onNewNote, onUpload }: { onNewTodo?: () => vo
       {open && (
         <div
           role="menu"
-          className="rise-in absolute right-0 top-[calc(100%+8px)] z-40 w-44 rounded-xl border border-line bg-white p-1.5 shadow-pop"
+          className="rise-in absolute right-0 top-[calc(100%+8px)] z-40 w-44 rounded-xl border border-line bg-card p-1.5 shadow-pop"
         >
           {items.map((it) => (
             <button
@@ -306,7 +349,7 @@ function NewMenuInner({ onNewTodo, onNewNote, onUpload }: { onNewTodo?: () => vo
                 setOpen(false)
                 it.run()
               }}
-              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-[#f5f7fb] hover:text-brand"
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-raise hover:text-brand"
             >
               <span className="text-brand">{it.icon}</span>
               <span className="flex-1">{it.label}</span>

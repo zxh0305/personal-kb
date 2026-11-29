@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { Clock, Database, FolderOpen, Gauge, Keyboard, User } from 'lucide-react'
+import { Clock, Database, FolderOpen, Gauge, Keyboard, Monitor, Moon, Sun, User } from 'lucide-react'
+import { getThemePref, setThemePref, type ThemePref } from '@/lib/theme'
 import { AppShell } from '@/components/AppShell'
 import { useToast } from '@/components/Toast'
 import { api } from '@/lib/api'
@@ -52,8 +53,14 @@ export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
       <div className="flex flex-col gap-5">
         <section className="card p-6">
           <h2 className="card-title mb-4 flex items-center gap-2">
-            <User size={15} className="text-brand" /> 个人信息
+            <Sun size={15} className="text-brand" /> 外观
           </h2>
+          <AppearancePicker />
+          <div className="mt-4 border-t border-dashed border-line pt-4">
+            <h2 className="card-title flex items-center gap-2">
+              <User size={15} className="text-brand" /> 个人信息
+            </h2>
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label className="field-label">称呼（用于首页问候）</label>
@@ -111,15 +118,46 @@ export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
               ['Esc', '关闭弹层 / 搜索'],
               ['↑ ↓ Enter', '搜索中移动与打开'],
             ].map(([k, v]) => (
-              <div key={k} className="flex items-center justify-between rounded-lg bg-[#f9fafc] px-3 py-2 text-[12.5px]">
+              <div key={k} className="flex items-center justify-between rounded-lg bg-sunken px-3 py-2 text-[12.5px]">
                 <span className="text-ink-2">{v}</span>
-                <kbd className="rounded border border-line bg-white px-1.5 py-0.5 text-[11px] text-ink-2">{k}</kbd>
+                <kbd className="rounded border border-line bg-card px-1.5 py-0.5 text-[11px] text-ink-2">{k}</kbd>
               </div>
             ))}
           </div>
         </section>
       </div>
     </AppShell>
+  )
+}
+
+/** 外观：跟随系统 / 浅色 / 深色（即刻生效，无需保存） */
+function AppearancePicker() {
+  const [pref, setPref] = useState<ThemePref>(() => getThemePref())
+  const options = [
+    { key: 'system', label: '跟随系统', icon: Monitor },
+    { key: 'light', label: '浅色', icon: Sun },
+    { key: 'dark', label: '深色', icon: Moon },
+  ] as const
+  return (
+    <div className="flex rounded-[10px] border border-line p-0.5" role="radiogroup" aria-label="外观">
+      {options.map((o) => (
+        <button
+          key={o.key}
+          role="radio"
+          aria-checked={pref === o.key}
+          onClick={() => {
+            setPref(o.key)
+            setThemePref(o.key)
+          }}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-[12.5px] transition-colors ${
+            pref === o.key ? 'bg-raise font-medium text-ink' : 'text-ink-3 hover:text-ink-2'
+          }`}
+        >
+          <o.icon size={14} />
+          {o.label}
+        </button>
+      ))}
+    </div>
   )
 }
 

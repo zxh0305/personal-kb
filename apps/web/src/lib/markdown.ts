@@ -96,6 +96,8 @@ function escapeHtml(s: string): string {
 
 function inline(s: string): string {
   return s
+    // Obsidian 式双链：[[标题]] → 可点击跳转（点击行为由编辑器/预览容器统一处理）
+    .replace(/\[\[([^\]]+)\]\]/g, '<a data-wiki="$1" class="wikilink" title="打开笔记：$1">$1</a>')
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>')

@@ -176,7 +176,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                     {fmtBytes(storage.data.usedBytes)} / {fmtBytes(storage.data.quotaBytes)}
                   </span>
                 </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-[#e8ecf3]">
+                <div className="h-1.5 overflow-hidden rounded-full bg-raise">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-[#4b8bff] to-[#6f63f5] transition-[width] duration-500"
                     style={{ width: `${Math.min(100, (storage.data.usedBytes / storage.data.quotaBytes) * 100).toFixed(1)}%` }}
@@ -185,7 +185,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                 <div className="mt-2 text-[11px] leading-relaxed text-ink-3">当前为本地存储，可在偏好设置中调整配额。</div>
               </>
             ) : (
-              <div className="h-12 animate-pulse rounded-lg bg-[#f4f6f9]" />
+              <div className="h-12 animate-pulse rounded-lg bg-raise" />
             )}
           </div>
         </aside>
@@ -221,16 +221,16 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                   </>
                 )}
               </Dropdown>
-              <div className="flex rounded-[9px] border border-line bg-white p-0.5">
+              <div className="flex rounded-[9px] border border-line bg-card p-0.5">
                 <button
-                  className={`flex items-center gap-1 rounded-[7px] px-2 py-1 text-[12px] ${mode === 'list' ? 'bg-[#f1f3f7] font-medium text-ink' : 'text-ink-3'}`}
+                  className={`flex items-center gap-1 rounded-[7px] px-2 py-1 text-[12px] ${mode === 'list' ? 'bg-chip font-medium text-ink' : 'text-ink-3'}`}
                   onClick={() => setMode('list')}
                   aria-label="列表视图"
                 >
                   <List size={13} /> 列表
                 </button>
                 <button
-                  className={`flex items-center gap-1 rounded-[7px] px-2 py-1 text-[12px] ${mode === 'grid' ? 'bg-[#f1f3f7] font-medium text-ink' : 'text-ink-3'}`}
+                  className={`flex items-center gap-1 rounded-[7px] px-2 py-1 text-[12px] ${mode === 'grid' ? 'bg-chip font-medium text-ink' : 'text-ink-3'}`}
                   onClick={() => setMode('grid')}
                   aria-label="网格视图"
                 >
@@ -297,7 +297,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                   </thead>
                   <tbody>
                     {docs.data.items.map((d) => (
-                      <tr key={d.id} className="group border-t border-[#f4f6f9] transition-colors hover:bg-[#fafbfd]">
+                      <tr key={d.id} className="group border-t border-divider transition-colors hover:bg-sunken">
                         <td className="max-w-0 px-5 py-2.5">
                           <Link to={`/docs/${d.id}`} className="flex items-center gap-3" aria-label={`打开 ${d.name}`} data-name={d.name}>
                             <FileIcon ext={d.ext} />
@@ -311,7 +311,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                           </Link>
                         </td>
                         <td className="px-3 py-2.5">
-                          <span className="tag bg-[#f1f3f7] text-ink-2">{d.categoryPath.split(' / ').pop()}</span>
+                          <span className="tag bg-chip text-ink-2">{d.categoryPath.split(' / ').pop()}</span>
                         </td>
                         <td className="px-3 py-2.5 text-right text-[12px] tabular-nums text-ink-2">{fmtBytes(d.sizeBytes)}</td>
                         <td className="px-3 py-2.5 text-[12px] text-ink-3">{fmtTime(d.updatedAt)}</td>
@@ -335,7 +335,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
             {docs.data && docs.data.items.length > 0 && mode === 'grid' && (
               <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
                 {docs.data.items.map((d) => (
-                  <article key={d.id} className="group relative rounded-xl border border-line p-4 transition-[border-color,box-shadow] hover:border-[#dbe4f5] hover:shadow-[0_8px_20px_rgb(20_30_50/0.06)]">
+                  <article key={d.id} className="group relative rounded-xl border border-line p-4 transition-[border-color,box-shadow] hover:border-edge hover:shadow-card">
                     <Link to={`/docs/${d.id}`} className="absolute inset-0 z-0" aria-label={`打开 ${d.name}`}>{null}</Link>
                     <div className="relative z-10 mb-2.5 flex items-start justify-between">
                       <FileIcon ext={d.ext} size={36} />
@@ -424,7 +424,7 @@ function TreeItem({
       onClick={onClick}
       className={`flex w-full items-center gap-2 rounded-[9px] py-[7px] text-left text-[13px] transition-colors ${
         sub ? 'pl-7' : 'pl-2.5'
-      } ${active ? 'bg-brand-soft font-semibold text-brand' : 'text-ink-2 hover:bg-[#f6f8fb]'}`}
+      } ${active ? 'bg-brand-soft font-semibold text-brand' : 'text-ink-2 hover:bg-raise'}`}
     >
       <span className="flex w-3.5 shrink-0 justify-center">{icon}</span>
       <span className="flex-1 truncate">{label}</span>
@@ -452,7 +452,7 @@ function DocMenu({
     <Dropdown
       align="right"
       label={`${doc.name} 的更多操作`}
-      triggerClassName="rounded-md p-1 text-ink-3 transition-colors hover:bg-[#eef2f8] hover:text-ink"
+      triggerClassName="rounded-md p-1 text-ink-3 transition-colors hover:bg-raise hover:text-ink"
       trigger={<span className="block text-[15px] leading-none">⋯</span>}
     >
       {(close) => (
@@ -647,10 +647,10 @@ function UploadModal({
         }}
         onClick={() => inputRef.current?.click()}
         className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors ${
-          dragging ? 'border-brand bg-brand-soft' : 'border-[#dde3ec] bg-[#fafbfd] hover:border-brand hover:bg-[#f7faff]'
+          dragging ? 'border-brand bg-brand-soft' : 'border-edge bg-sunken hover:border-brand hover:bg-[#f7faff]'
         }`}
       >
-        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-brand shadow-[0_2px_8px_rgb(20_30_50/0.08)]">
+        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-card text-brand shadow-card">
           <UploadCloud size={20} />
         </div>
         <div className="text-[13.5px] font-medium">点击或拖拽文件到这里</div>
@@ -694,7 +694,7 @@ function UploadModal({
             <span className="truncate">{progress.name}</span>
             <span>{progress.pct}%</span>
           </div>
-          <div className="h-1.5 overflow-hidden rounded-full bg-[#e8ecf3]">
+          <div className="h-1.5 overflow-hidden rounded-full bg-raise">
             <div className="h-full rounded-full bg-brand transition-[width] duration-150" style={{ width: `${progress.pct}%` }} />
           </div>
         </div>

@@ -25,6 +25,7 @@ export function QuickAddTodoModal({ open, lists, onClose, onCreated, onNeedList 
   const [priority, setPriority] = useState<'normal' | 'high'>('normal')
   const [dueAt, setDueAt] = useState<number | null>(null)
   const [note, setNote] = useState('')
+  const [recurrence, setRecurrence] = useState<'daily' | 'weekly' | 'monthly' | null>(null)
   const [listModal, setListModal] = useState(false)
 
   // 每次打开重置，并默认选中第一个清单
@@ -33,6 +34,7 @@ export function QuickAddTodoModal({ open, lists, onClose, onCreated, onNeedList 
     setTitle('')
     setPriority('normal')
     setNote('')
+    setRecurrence(null)
     setDueAt(quickDueOptions().find((o) => !o.isPast)?.value ?? null)
     setListId(lists[0]?.id)
   }, [open, lists])
@@ -50,7 +52,7 @@ export function QuickAddTodoModal({ open, lists, onClose, onCreated, onNeedList 
   const submit = () => {
     if (!title.trim()) return toast.error('请填写待办内容')
     if (!listId) return toast.error('请选择所属清单')
-    create.mutate({ title: title.trim(), listId, priority, dueAt, note: note.trim() || null })
+    create.mutate({ title: title.trim(), listId, priority, dueAt, note: note.trim() || null, recurrence: null })
   }
 
   return (
@@ -116,7 +118,7 @@ export function QuickAddTodoModal({ open, lists, onClose, onCreated, onNeedList 
                     priority === v
                       ? v === 'high'
                         ? 'bg-danger-soft font-medium text-danger'
-                        : 'bg-[#f1f3f7] font-medium text-ink'
+                        : 'bg-chip font-medium text-ink'
                       : 'text-ink-3 hover:text-ink-2'
                   }`}
                 >
@@ -135,6 +137,28 @@ export function QuickAddTodoModal({ open, lists, onClose, onCreated, onNeedList 
               onChange={(e) => setDueAt(fromDatetimeLocal(e.target.value))}
             />
             <QuickDuePicker onPick={setDueAt} label="快捷" />
+          </div>
+        </Field>
+        <Field label="重复">
+          <div className="flex rounded-[10px] border border-line p-0.5">
+            {(
+              [
+                [null, '不重复'],
+                ['daily', '每天'],
+                ['weekly', '每周'],
+                ['monthly', '每月'],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={label}
+                onClick={() => setRecurrence(v)}
+                className={`flex-1 rounded-lg py-1.5 text-[12.5px] transition-colors ${
+                  recurrence === v ? 'bg-plum-soft font-medium text-plum' : 'text-ink-3 hover:text-ink-2'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </Field>
         <Field label="备注（可选）">
@@ -182,7 +206,7 @@ export function EditTodoModal({
   onSaved,
 }: {
   open: boolean
-  todo: { id: string; title: string; listId: string; priority: 'normal' | 'high'; dueAt: number | null; note: string | null } | null
+  todo: { id: string; title: string; listId: string; priority: 'normal' | 'high'; dueAt: number | null; note: string | null; recurrence: 'daily' | 'weekly' | 'monthly' | null } | null
   lists: TodoListDto[]
   onClose: () => void
   onSaved: () => void
@@ -193,6 +217,7 @@ export function EditTodoModal({
   const [priority, setPriority] = useState<'normal' | 'high'>('normal')
   const [dueAt, setDueAt] = useState<number | null>(null)
   const [note, setNote] = useState('')
+  const [recurrence, setRecurrence] = useState<'daily' | 'weekly' | 'monthly' | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -202,6 +227,7 @@ export function EditTodoModal({
     setPriority(todo.priority)
     setDueAt(todo.dueAt)
     setNote(todo.note ?? '')
+    setRecurrence(todo.recurrence ?? null)
     setTimeout(() => inputRef.current?.select(), 30)
   }, [open, todo])
 
@@ -243,7 +269,7 @@ export function EditTodoModal({
           </button>
           <button
             className="btn btn-primary"
-            onClick={() => title.trim() && save.mutate({ title: title.trim(), listId, priority, dueAt, note: note.trim() || null })}
+            onClick={() => title.trim() && save.mutate({ title: title.trim(), listId, priority, dueAt, note: note.trim() || null, recurrence: null })}
             disabled={save.isPending || !title.trim()}
             title={!title.trim() ? '待办内容不能为空' : undefined}
           >
@@ -262,7 +288,7 @@ export function EditTodoModal({
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
             e.preventDefault()
-            if (title.trim()) save.mutate({ title: title.trim(), listId, priority, dueAt, note: note.trim() || null })
+            if (title.trim()) save.mutate({ title: title.trim(), listId, priority, dueAt, note: note.trim() || null, recurrence: null })
           }
         }}
       />
@@ -284,7 +310,7 @@ export function EditTodoModal({
                 key={v}
                 onClick={() => setPriority(v)}
                 className={`flex-1 rounded-lg py-1.5 text-[12.5px] transition-colors ${
-                  priority === v ? (v === 'high' ? 'bg-danger-soft font-medium text-danger' : 'bg-[#f1f3f7] font-medium text-ink') : 'text-ink-3 hover:text-ink-2'
+                  priority === v ? (v === 'high' ? 'bg-danger-soft font-medium text-danger' : 'bg-chip font-medium text-ink') : 'text-ink-3 hover:text-ink-2'
                 }`}
               >
                 {label}
@@ -297,6 +323,28 @@ export function EditTodoModal({
         <div className="flex gap-2">
           <input type="datetime-local" className="input flex-1" value={toDatetimeLocal(dueAt)} onChange={(e) => setDueAt(fromDatetimeLocal(e.target.value))} />
           <QuickDuePicker onPick={setDueAt} label="快捷" />
+        </div>
+      </Field>
+      <Field label="重复" hint="完成后自动创建下一次（Todoist 语义）">
+        <div className="flex rounded-[10px] border border-line p-0.5">
+          {(
+            [
+              [null, '不重复'],
+              ['daily', '每天'],
+              ['weekly', '每周'],
+              ['monthly', '每月'],
+            ] as const
+          ).map(([v, label]) => (
+            <button
+              key={label}
+              onClick={() => setRecurrence(v)}
+              className={`flex-1 rounded-lg py-1.5 text-[12.5px] transition-colors ${
+                recurrence === v ? 'bg-plum-soft font-medium text-plum' : 'text-ink-3 hover:text-ink-2'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </Field>
       <Field label="备注">
@@ -365,7 +413,7 @@ export function DueOnlyModal({
       <input type="datetime-local" className="input mb-3" value={toDatetimeLocal(dueAt)} onChange={(e) => setDueAt(fromDatetimeLocal(e.target.value))} />
       <div className="flex flex-wrap gap-1.5">
         {quickDueOptions().map((o) => (
-          <button key={o.label} className="rounded-lg bg-[#f4f6fa] px-2.5 py-1 text-xs text-ink-2 hover:text-brand" onClick={() => setDueAt(o.value)}>
+          <button key={o.label} className="rounded-lg bg-raise px-2.5 py-1 text-xs text-ink-2 hover:text-brand" onClick={() => setDueAt(o.value)}>
             {o.label}
           </button>
         ))}
@@ -433,7 +481,7 @@ export function TodoListEditorModal({
               aria-label={`颜色 ${c}`}
               onClick={() => setColor(c)}
               className="flex h-7 w-7 items-center justify-center rounded-full transition-transform hover:scale-110"
-              style={{ background: c, boxShadow: color === c ? `0 0 0 2px #fff, 0 0 0 4px ${c}` : undefined }}
+              style={{ background: c, boxShadow: color === c ? `0 0 0 2px var(--color-card), 0 0 0 4px ${c}` : undefined }}
             />
           ))}
         </div>

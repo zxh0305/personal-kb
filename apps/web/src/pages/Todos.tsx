@@ -1,15 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useMediaQuery } from '@/lib/useMediaQuery'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { CheckSquare, Plus, Trash2 } from 'lucide-react'
-import type { TodoDto, TodoListDto, TodoListWithCount } from '@zhiji/shared'
+import { CheckSquare, Trash2 } from 'lucide-react'
+import { addDays, formatDay, localDay, todayStr, weekdayIndex, type TodoDto } from '@zhiji/shared'
+import type { TodoListWithCount } from '@/lib/types'
 import { AppShell, NewMenu } from '@/components/AppShell'
 import { Dropdown, MenuItem, MenuDivider } from '@/components/Dropdown'
-import { Modal } from '@/components/Modal'
-import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/States'
-import { ListPicker, QuickDuePicker, TodoRow } from '@/components/todo-ui'
+import { TodoRow } from '@/components/todo-ui'
 import { DueOnlyModal, EditTodoModal, QuickAddTodoModal, TodoListEditorModal } from '@/components/QuickAddTodo'
+import { QuickAddBar } from '@/components/QuickAddBar'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { useToast } from '@/components/Toast'
 import { api } from '@/lib/api'
 import { useInvalidate } from '@/lib/queries'
@@ -17,7 +17,7 @@ import { useInvalidate } from '@/lib/queries'
 const VIEWS = [
   { key: 'open', label: '全部未完成' },
   { key: 'today', label: '今天' },
-  { key: 'week', label: '本周' },
+  { key: 'upcoming', label: '即将到来' },
   { key: 'overdue', label: '已逾期' },
   { key: 'done', label: '已完成' },
 ] as const
@@ -25,33 +25,38 @@ type ViewKey = (typeof VIEWS)[number]['key']
 
 const EMPTY: Record<ViewKey, { title: string; hint: string }> = {
   open: { title: '所有任务都完成了', hint: '在下面的输入框里写新的一条，回车即可保存。' },
-  today: { title: '今天没有到期任务', hint: '“今天”包含今天到期的待办，以及已经逾期的待办。' },
-  week: { title: '本周很轻松', hint: '本周内到期的任务会出现在这里，包括没有设置时间的。' },
+  today: { title: '今天没有到期任务', hint: '「今天」包含今天到期的待办，以及已经逾期的待办。' },
+  upcoming: { title: '近期没有安排', hint: '设置了截止时间的待办会按日期出现在这里。' },
   overdue: { title: '没有逾期任务', hint: '保持这个状态。' },
   done: { title: '还没有完成的待办', hint: '勾选完成的任务会归档到这里。' },
+}
+
+const WEEK_CN = '日一二三四五六'
+
+/** 即将到来视图的日期分组标题：今天 / 明天 / M月D日 周X */
+function groupLabel(day: string, today: string, tomorrow: string): string {
+  if (day === today) return '今天'
+  if (day === tomorrow) return '明天'
+  const d = localDay(Date.parse(`${day}T00:00:00+08:00`))
+  return `${d.month} 月 ${d.day} 日 周${WEEK_CN[weekdayIndex(day)]}`
 }
 
 export function TodosPage({ navigate, query }: { navigate: (to: string) => void; query: URLSearchParams }) {
   const toast = useToast()
   const invalidate = useInvalidate()
   const [view, setView] = useState<ViewKey>(() => {
-    // 默认进入“全部未完成”：两栏布局里已完成单独一组，避免同一列表里又出现已完成
     const v = query.get('view')
     return (VIEWS.find((x) => x.key === v)?.key ?? 'open') as ViewKey
   })
   const [listFilter, setListFilter] = useState<string | undefined>()
   const [onlyHigh, setOnlyHigh] = useState(false)
-
-  const [draft, setDraft] = useState('')
-  const [draftList, setDraftList] = useState<string | undefined>()
-  const [draftDue, setDraftDue] = useState<number | null>(null)
-
   const [addOpen, setAddOpen] = useState(false)
   const [listOpen, setListOpen] = useState(false)
-  const [deletingList, setDeletingList] = useState<TodoListWithCount | null>(null)
-  const [pendingDelete, setPendingDelete] = useState<TodoDto | null>(null)
   const [editing, setEditing] = useState<TodoDto | null>(null)
   const [dueTarget, setDueTarget] = useState<TodoDto | null>(null)
+  const [deletingList, setDeletingList] = useState<TodoListWithCount | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<TodoDto | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
 
   const lists = useQuery({ queryKey: ['todo-lists'], queryFn: () => api.get<TodoListWithCount[]>('/todos/lists') })
   const counts = useQuery({
@@ -59,12 +64,7 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
     queryFn: () => api.get<Record<string, number>>('/todos/views'),
   })
 
-  // 默认清单 = 输入框默认选中
-  useEffect(() => {
-    if (!draftList && lists.data?.length) setDraftList(listFilter ?? lists.data[0].id)
-  }, [lists.data, draftList, listFilter])
-
-  // 看板式两栏：默认视图同时取“未完成”和“已完成”；其余视图返回单一列表
+  /** 看板视图（open）同时取未完成和已完成；其余视图返回单一列表 */
   const isBoard = view === 'open'
   const todos = useQuery({
     queryKey: ['todos', isBoard ? 'board' : view, listFilter ?? ''],
@@ -82,26 +82,33 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
 
   const data = todos.data
   const openItems = useMemo(
-    // “已完成”视图只有一栏，全部放到该栏
     () => (data ? (isBoard ? data.open : view === 'done' ? [] : data.all) : []).filter((t) => !onlyHigh || t.priority === 'high'),
-    [data, isBoard, onlyHigh],
+    [data, isBoard, view, onlyHigh],
   )
   const doneItems = useMemo(
-    () => (data ? (isBoard ? data.done : data.all.filter((t) => t.done)) : []).filter((t) => !onlyHigh || t.priority === 'high'),
-    [data, isBoard, onlyHigh],
+    () => (data ? (isBoard ? data.done : view === 'done' ? data.all : data.all.filter((t) => t.done)) : []).filter((t) => !onlyHigh || t.priority === 'high'),
+    [data, isBoard, view, onlyHigh],
   )
-  const showSplit = view !== 'done'
+  const showSplit = view === 'open'
+
+  /** 键盘导航的可见顺序（与渲染一致） */
+  const flatRows = useMemo(() => {
+    if (isBoard) return [...openItems, ...doneItems]
+    if (view === 'upcoming') return openItems
+    return view === 'done' ? doneItems : openItems
+  }, [isBoard, view, openItems, doneItems])
 
   /* ---------- 写操作 ---------- */
 
   const toggle = useMutation({
-    mutationFn: (t: TodoDto) => api.patch(`/todos/${t.id}`, { done: !t.done }),
-    onMutate: async (t) => {
-      // 乐观更新：先从当前列表移除 / 就地翻转
-      if (!todos.data) return
-    },
-    onSuccess: () => {
-      counts.refetch()
+    mutationFn: (t: TodoDto) => api.patch<{ spawned: TodoDto | null }>(`/todos/${t.id}`, { done: !t.done }),
+    onSuccess: (res) => {
+      if (res.spawned) {
+        const d = new Date(res.spawned.dueAt!)
+        toast.info(
+          `已生成下一次：${d.getMonth() + 1} 月 ${d.getDate()} 日（${res.spawned.recurrence === 'daily' ? '每天' : res.spawned.recurrence === 'weekly' ? '每周' : '每月'}）`,
+        )
+      }
       invalidate()
     },
     onError: (e: Error) => toast.error(e.message),
@@ -117,34 +124,24 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
     onError: (e: Error) => toast.error(e.message),
   })
 
+  /** 删除 + 撤销（Linear 语义：不打断，给 6 秒后悔窗口） */
+  const undoRef = useRef<string | null>(null)
   const remove = useMutation({
-    mutationFn: (id: string) => api.del(`/todos/${id}`),
+    mutationFn: async (id: string) => {
+      undoRef.current = id
+      await api.del(`/todos/${id}`)
+    },
     onSuccess: () => {
-      toast.success('已删除')
+      toast.success('待办已删除', {
+        label: '撤销',
+        run: () => {
+          if (undoRef.current) api.post(`/todos/${undoRef.current}/restore`).then(() => invalidate())
+        },
+      })
       invalidate()
     },
     onError: (e: Error) => toast.error(e.message),
   })
-
-  const quickCreate = useMutation({
-    mutationFn: (title: string) =>
-      api.post<TodoDto>('/todos', { title, listId: draftList, priority: 'normal', dueAt: draftDue }),
-    onSuccess: (t) => {
-      setDraft('')
-      setDraftDue(null)
-      toast.success(`已添加「${t.title}」`)
-      invalidate()
-    },
-    onError: (e: Error) => toast.error(e.message),
-  })
-
-  // 回车即保存：显式处理，避免依赖浏览器隐式提交规则；输入法选词中的回车不提交
-  const submitOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
-    e.preventDefault()
-    if (draft.trim() && !quickCreate.isPending) quickCreate.mutate(draft.trim())
-  }
-  const isNarrow = useMediaQuery('(max-width: 639px)')
 
   const delList = useMutation({
     mutationFn: ({ id, moveTo }: { id: string; moveTo?: string }) =>
@@ -157,7 +154,31 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
     onError: (e: Error) => toast.error(e.message),
   })
 
-  // 快捷键：N 新建，T 也新建（与首页一致）
+  /* ---------- 键盘导航（Linear 风格：↑↓/j/k 选择、x 完成、e 编辑） ---------- */
+  const onListKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (!flatRows.length) return
+      const idx = flatRows.findIndex((t) => t.id === selectedId)
+      if (e.key === 'ArrowDown' || e.key === 'j') {
+        e.preventDefault()
+        setSelectedId((flatRows[Math.min(flatRows.length - 1, idx + 1)] ?? flatRows[0]).id)
+      } else if (e.key === 'ArrowUp' || e.key === 'k') {
+        e.preventDefault()
+        setSelectedId((flatRows[Math.max(0, idx - 1)] ?? flatRows[0]).id)
+      } else if (e.key === 'x') {
+        e.preventDefault()
+        const cur = flatRows.find((t) => t.id === selectedId) ?? flatRows[0]
+        if (cur) toggle.mutate(cur)
+      } else if (e.key === 'e' || e.key === 'Enter') {
+        e.preventDefault()
+        const cur = flatRows.find((t) => t.id === selectedId) ?? flatRows[0]
+        if (cur) setEditing(cur)
+      }
+    },
+    [flatRows, selectedId, toggle],
+  )
+
+  /* ---------- 快捷键 ---------- */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement).tagName
@@ -171,7 +192,15 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // 外部跳转（全局搜索）聚焦某条待办
+  // 命令面板动作（⌘K → 新建待办）
+  useEffect(() => {
+    const onAction = (e: Event) => {
+      if ((e as CustomEvent).detail === 'new-todo') setAddOpen(true)
+    }
+    window.addEventListener('zhiji:action', onAction)
+    return () => window.removeEventListener('zhiji:action', onAction)
+  }, [])
+
   useEffect(() => {
     const focusId = query.get('focus')
     if (focusId && todos.data) {
@@ -181,6 +210,38 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
   }, [query, todos.data])
 
   const allDoneCount = counts.data?.done ?? 0
+  const lastUsedList = localStorage.getItem('zhiji-last-list') ?? undefined
+
+  /* ---------- 即将到来：按天分组 ---------- */
+  const upcomingGroups = useMemo(() => {
+    if (view !== 'upcoming') return []
+    const today = todayStr()
+    const tomorrow = addDays(today, 1)
+    const groups: { day: string; label: string; items: TodoDto[] }[] = []
+    for (const t of openItems) {
+      const day = formatDay(localDay(t.dueAt!))
+      let g = groups.find((x) => x.day === day)
+      if (!g) {
+        g = { day, label: groupLabel(day, today, tomorrow), items: [] }
+        groups.push(g)
+      }
+      g.items.push(t)
+    }
+    return groups
+  }, [view, openItems])
+
+  const renderRow = (t: TodoDto) => (
+    <TodoRow
+      todo={t}
+      lists={lists.data ?? []}
+      selected={selectedId === t.id}
+      onToggle={() => toggle.mutate(t)}
+      onEdit={() => setEditing(t)}
+      onSetDue={() => setDueTarget(t)}
+      onMove={(listId) => move.mutate({ id: t.id, listId })}
+      onDelete={() => setPendingDelete(t)}
+    />
+  )
 
   return (
     <AppShell
@@ -233,7 +294,7 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
                       close()
                     }}
                   >
-                    {l.name}
+                    {l.isInbox ? `收件箱` : l.name}
                   </MenuItem>
                 ))}
                 <MenuDivider />
@@ -252,35 +313,10 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
         </>
       }
     >
-      {/* 快速添加 */}
-      <form
-        className="card mb-4 flex flex-wrap items-center gap-2 px-4 py-3 transition-colors focus-within:border-brand sm:flex-nowrap"
-        style={{ borderWidth: 1, borderColor: 'transparent' }}
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (draft.trim()) quickCreate.mutate(draft.trim())
-        }}
-      >
-        <span className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-soft text-brand sm:flex">
-          <Plus size={15} />
-        </span>
-        <input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={submitOnEnter}
-          placeholder={isNarrow ? '添加一项待办…' : '添加一项待办，回车即可保存…'}
-          maxLength={200}
-          aria-label="添加一项待办"
-          className="min-w-0 flex-1 bg-transparent py-1 text-[14px] outline-none placeholder:text-ink-3"
-        />
-        <div className="flex w-full shrink-0 items-center gap-1.5 sm:w-auto">
-          <ListPicker lists={lists.data ?? []} value={draftList} onChange={setDraftList} onCreate={() => setListOpen(true)} />
-          <QuickDuePicker onPick={setDraftDue} label={draftDue ? formatDraftDue(draftDue) : '设置时间'} />
-          <button type="submit" className="btn btn-primary !py-1.5 !text-[12.5px]" disabled={!draft.trim() || quickCreate.isPending}>
-            添加
-          </button>
-        </div>
-      </form>
+      {/* 自然语言快速添加（Todoist Quick Add 模式） */}
+      <div className="mb-4">
+        <QuickAddBar defaultListId={listFilter ?? lastUsedList} />
+      </div>
 
       {/* Tab 筛选 */}
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -291,12 +327,12 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
               key={v.key}
               onClick={() => setView(v.key)}
               className={`flex items-center gap-1.5 rounded-[9px] border px-3.5 py-1.5 text-[13px] transition-colors ${
-                view === v.key ? 'border-ink bg-ink font-semibold text-white' : 'border-line bg-white text-ink-2 hover:border-[#d7dfeb] hover:text-ink'
+                view === v.key ? 'border-ink bg-ink font-semibold text-white' : 'border-line bg-card text-ink-2 hover:border-edge hover:text-ink'
               }`}
             >
               {v.label}
               {n !== undefined && n > 0 && (
-                <span className={`rounded-full px-1.5 text-[10.5px] tabular-nums ${view === v.key ? 'bg-white/20' : 'bg-[#f1f3f7] text-ink-2'}`}>{n}</span>
+                <span className={`rounded-full px-1.5 text-[10.5px] tabular-nums ${view === v.key ? 'bg-white/20' : 'bg-chip text-ink-2'}`}>{n}</span>
               )}
             </button>
           )
@@ -323,41 +359,60 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
       {todos.error && <ErrorBlock message={(todos.error as Error).message} onRetry={() => todos.refetch()} />}
 
       {todos.data && (
-        <div className={`grid items-start gap-4 ${showSplit ? 'lg:grid-cols-2' : ''}`}>
-          <Panel
-            title={view === 'done' ? '已完成' : '进行中'}
-            count={showSplit ? openItems.length : doneItems.length}
-            tone={view === 'done' ? 'green' : 'blue'}
-            empty={EMPTY[view]}
-            items={view === 'done' ? doneItems : openItems}
-            lists={lists.data ?? []}
-            onToggle={(t) => toggle.mutate(t)}
-            onEdit={setEditing}
-            onSetDue={setDueTarget}
-            onMove={(id, listId) => move.mutate({ id, listId })}
-            onDelete={setPendingDelete}
-            footer={
-              view === 'done' && doneItems.length >= 3 ? (
-                <button className="text-[12px] text-ink-3 hover:text-brand" onClick={() => navigate('/todos?view=done')}>
-                  查看全部 {allDoneCount} 条已完成 →
-                </button>
-              ) : undefined
-            }
-          />
-          {showSplit && (
-            <Panel
-              title="已完成"
-              count={doneItems.length}
-              tone="green"
-              empty={{ title: '还没有完成的任务', hint: '勾选左侧任务后，它会自动移动到这一栏。' }}
-              items={doneItems}
-              lists={lists.data ?? []}
-              onToggle={(t) => toggle.mutate(t)}
-              onEdit={setEditing}
-              onSetDue={setDueTarget}
-              onMove={(id, listId) => move.mutate({ id, listId })}
-              onDelete={setPendingDelete}
-            />
+        <div tabIndex={0} onKeyDown={onListKeyDown} className="outline-none">
+          {view === 'upcoming' ? (
+            /* ---------- 即将到来：按日期分组的日程（Things Upcoming 语义） ---------- */
+            upcomingGroups.length === 0 ? (
+              <div className="card"><EmptyState {...EMPTY.upcoming} icon={<CheckSquare size={20} />} /></div>
+            ) : (
+              <div className="flex flex-col gap-4">
+                {upcomingGroups.map((g) => (
+                  <section key={g.day} className="card overflow-hidden">
+                    <div className="flex items-baseline gap-2.5 border-b border-line bg-sunken px-4 py-2.5">
+                      <h2 className="text-[13.5px] font-semibold">{g.label}</h2>
+                      <span className="text-[11.5px] text-ink-3">{g.items.length} 项</span>
+                    </div>
+                    <div className="px-2 py-2">{g.items.map((t) => renderRow(t))}</div>
+                  </section>
+                ))}
+                <p className="px-1 text-center text-[11.5px] text-ink-3">↑↓ 或 j/k 选择 · x 完成 · e 编辑 · 按 N 新建</p>
+              </div>
+            )
+          ) : (
+            <div className={`grid items-start gap-4 ${showSplit ? 'lg:grid-cols-2' : ''}`}>
+              {showSplit ? (
+                <>
+                  <Panel title="进行中" count={openItems.length} tone="blue" empty={EMPTY.open} items={openItems} renderRow={renderRow} />
+                  <Panel
+                    title="已完成"
+                    count={doneItems.length}
+                    tone="green"
+                    empty={{ title: '还没有完成的任务', hint: '勾选左侧任务后，它会自动移动到这一栏。' }}
+                    items={doneItems}
+                    renderRow={renderRow}
+                    footer={
+                      doneItems.length >= 3 ? (
+                        <button className="text-[12px] text-ink-3 hover:text-brand" onClick={() => navigate('/todos?view=done')}>
+                          查看全部 {allDoneCount} 条已完成 →
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                </>
+              ) : (
+                <Panel
+                  title={VIEWS.find((v) => v.key === view)!.label}
+                  count={view === 'done' ? doneItems.length : openItems.length}
+                  tone={view === 'done' ? 'green' : 'blue'}
+                  empty={EMPTY[view]}
+                  items={view === 'done' ? doneItems : openItems}
+                  renderRow={renderRow}
+                />
+              )}
+            </div>
+          )}
+          {flatRows.length > 0 && view !== 'upcoming' && (
+            <p className="mt-3 px-1 text-center text-[11.5px] text-ink-3">↑↓ 或 j/k 选择 · x 完成 · e 编辑 · 按 N 新建</p>
           )}
         </div>
       )}
@@ -372,13 +427,10 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
         </div>
         <div className="flex flex-wrap gap-2 px-5 pb-5 pt-3">
           {(lists.data ?? []).map((l) => (
-            <span
-              key={l.id}
-              className="group inline-flex items-center gap-2 rounded-full border border-line bg-white py-1 pl-2.5 pr-1 text-[12.5px]"
-            >
+            <span key={l.id} className="group inline-flex items-center gap-2 rounded-full border border-line bg-card py-1 pl-2.5 pr-1 text-[12.5px]">
               <span className="h-2 w-2 rounded-full" style={{ background: l.color }} />
               <button className="hover:text-brand" onClick={() => setListFilter(listFilter === l.id ? undefined : l.id)}>
-                {l.name}
+                {l.isInbox ? '收件箱' : l.name}
                 <span className="ml-1 text-ink-3">{l.openCount}</span>
               </button>
               <button
@@ -397,7 +449,7 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
       <ConfirmDialog
         open={pendingDelete != null}
         title="删除待办"
-        message={`确定删除「${pendingDelete?.title}」？删除后不可恢复。`}
+        message={`确定删除「${pendingDelete?.title}」？删除后可在提示里撤销。`}
         busy={remove.isPending}
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
@@ -405,20 +457,6 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
           setPendingDelete(null)
         }}
       />
-      <QuickAddTodoModal
-        open={addOpen}
-        lists={lists.data ?? []}
-        onClose={() => setAddOpen(false)}
-        onCreated={() => invalidate()}
-      />
-      <EditTodoModal
-        open={editing != null}
-        todo={editing}
-        lists={lists.data ?? []}
-        onClose={() => setEditing(null)}
-        onSaved={() => invalidate()}
-      />
-      <DueOnlyModal open={dueTarget != null} todo={dueTarget} onClose={() => setDueTarget(null)} onSaved={() => invalidate()} />
       <DeleteListModal
         list={deletingList}
         lists={lists.data ?? []}
@@ -428,15 +466,10 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
           setDeletingList(null)
         }}
       />
-      <TodoListEditorModal
-        open={listOpen}
-        onClose={() => setListOpen(false)}
-        onCreated={(id) => {
-          setListOpen(false)
-          setDraftList(id)
-          invalidate()
-        }}
-      />
+      <QuickAddTodoModal open={addOpen} lists={lists.data ?? []} onClose={() => setAddOpen(false)} onCreated={() => invalidate()} />
+      <EditTodoModal open={editing != null} todo={editing} lists={lists.data ?? []} onClose={() => setEditing(null)} onSaved={() => invalidate()} />
+      <DueOnlyModal open={dueTarget != null} todo={dueTarget} onClose={() => setDueTarget(null)} onSaved={() => invalidate()} />
+      <TodoListEditorModal open={listOpen} onClose={() => setListOpen(false)} onCreated={() => { setListOpen(false); invalidate() }} />
     </AppShell>
   )
 }
@@ -446,26 +479,16 @@ function Panel({
   count,
   tone,
   items,
-  lists,
   empty,
-  onToggle,
-  onEdit,
-  onSetDue,
-  onMove,
-  onDelete,
+  renderRow,
   footer,
 }: {
   title: string
   count: number
   tone: 'blue' | 'green'
   items: TodoDto[]
-  lists: TodoListDto[]
   empty: { title: string; hint: string }
-  onToggle: (t: TodoDto) => void
-  onEdit: (t: TodoDto) => void
-  onSetDue: (t: TodoDto) => void
-  onMove: (id: string, listId: string) => void
-  onDelete: (t: TodoDto) => void
+  renderRow: (t: TodoDto) => React.ReactNode
   footer?: React.ReactNode
 }) {
   return (
@@ -473,41 +496,18 @@ function Panel({
       <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
         <span className={`h-2 w-2 rounded-full ${tone === 'blue' ? 'bg-brand' : 'bg-ok'}`} />
         <h2 className="text-[14px] font-semibold">{title}</h2>
-        <span className="rounded-full bg-[#f1f3f7] px-2 py-px text-[11.5px] tabular-nums text-ink-2">{count}</span>
+        <span className="rounded-full bg-chip px-2 py-px text-[11.5px] tabular-nums text-ink-2">{count}</span>
       </div>
       <div className="px-2 py-2">
         {items.length === 0 ? (
           <EmptyState title={empty.title} hint={empty.hint} icon={<CheckSquare size={20} />} />
         ) : (
-          <ul>
-            {items.map((t) => (
-              <li key={t.id} className="rise-in">
-                <TodoRow
-                  todo={t}
-                  lists={lists}
-                  onToggle={() => onToggle(t)}
-                  onEdit={() => onEdit(t)}
-                  onSetDue={() => onSetDue(t)}
-                  onMove={(listId) => onMove(t.id, listId)}
-                  onDelete={() => onDelete(t)}
-                />
-              </li>
-            ))}
-          </ul>
+          <ul>{items.map((t) => <li key={t.id} className="rise-in">{renderRow(t)}</li>)}</ul>
         )}
       </div>
       {footer && <div className="border-t border-line px-4 py-2.5 text-center">{footer}</div>}
     </section>
   )
-}
-
-function formatDraftDue(ts: number): string {
-  const d = new Date(ts)
-  const today = new Date()
-  const sameDay = d.toDateString() === today.toDateString()
-  return sameDay
-    ? `今天 ${d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}`
-    : d.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
 }
 
 /** 删除清单：有未完成任务时必须选择迁移目标，避免任务被连带删除 */
@@ -523,50 +523,30 @@ function DeleteListModal({
   onConfirm: (moveTo?: string) => void
 }) {
   const [target, setTarget] = useState<string>('')
-  const others = lists.filter((l) => l.id !== list?.id)
+  const others = lists.filter((l) => l.id !== list?.id && !l.isInbox)
   useEffect(() => {
     setTarget(others[0]?.id ?? '')
   }, [list?.id])
 
   const hasTasks = (list?.openCount ?? 0) > 0
   return (
-    <Modal
+    <ConfirmDialog
       open={list != null}
       title={`删除清单「${list?.name ?? ''}」`}
-      onClose={onClose}
-      width={420}
-      footer={
-        <>
-          <button className="btn btn-ghost" onClick={onClose}>
-            取消
-          </button>
-          <button
-            className="btn btn-primary !bg-danger !shadow-none hover:!bg-[#c94843]"
-            disabled={hasTasks && !target}
-            onClick={() => onConfirm(hasTasks ? target : undefined)}
-          >
-            确认删除
-          </button>
-        </>
-      }
+      message={hasTasks ? '删除前需要把这个清单里的未完成待办移动到其他清单：' : '这个清单是空的，删除后不可恢复。'}
+      onCancel={onClose}
+      onConfirm={() => onConfirm(hasTasks ? target : undefined)}
     >
-      {hasTasks ? (
-        <>
-          <p className="mb-3 text-[13px] leading-relaxed text-ink-2">
-            这个清单里还有 <b className="text-ink">{list?.openCount}</b> 项未完成待办。删除清单前，请先把它们移动到其他清单：
-          </p>
-          <select className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
-            {others.length === 0 && <option value="">（没有其他清单，请先新建一个）</option>}
-            {others.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.name}（{l.openCount} 项未完成）
-              </option>
-            ))}
-          </select>
-        </>
-      ) : (
-        <p className="text-[13px] leading-relaxed text-ink-2">这个清单是空的，删除后不可恢复。</p>
+      {hasTasks && (
+        <select className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
+          {others.length === 0 && <option value="">（没有其他清单，请先新建一个）</option>}
+          {others.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.isInbox ? '收件箱' : l.name}（{l.openCount} 项未完成）
+            </option>
+          ))}
+        </select>
       )}
-    </Modal>
+    </ConfirmDialog>
   )
 }

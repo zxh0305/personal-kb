@@ -85,7 +85,7 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
             <span className="min-w-0">
               <span className="block truncate">{d.name}</span>
               <span className="mt-1 flex flex-wrap items-center gap-2.5 text-[12px] font-normal text-ink-3">
-                <span className="tag bg-[#f1f3f7] text-ink-2">{d.categoryPath}</span>
+                <span className="tag bg-chip text-ink-2">{d.categoryPath}</span>
                 <span className="tabular-nums">{fmtBytes(d.sizeBytes)}</span>
                 {d.pageCount ? <span>共 {d.pageCount} 页</span> : null}
                 <span>更新于 {fmtTime(d.updatedAt)}</span>
@@ -93,7 +93,7 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
             </span>
           </span>
         ) : (
-          <span className="block h-8 w-56 animate-pulse rounded bg-[#eef1f6]" />
+          <span className="block h-8 w-56 animate-pulse rounded bg-raise" />
         )
       }
       subtitle={
@@ -242,7 +242,7 @@ function Viewer({ doc }: { doc: DocumentDto }) {
 function Unavailable({ message }: { message: string }) {
   return (
     <div className="card flex flex-col items-center justify-center gap-3 px-6 py-20 text-center">
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#f3f5f9] text-ink-3">
+      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-raise text-ink-3">
         <FileQuestion size={22} />
       </div>
       <p className="text-[13.5px] font-medium text-ink-2">暂时无法预览</p>
@@ -334,12 +334,12 @@ function PdfViewer({ doc }: { doc: DocumentDto }) {
     <div className="card overflow-hidden" ref={wrapRef}>
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-3.5 py-2 text-[12.5px] text-ink-2">
         <span className="text-ink-3">阅读</span>
-        <span className="text-[#d3d9e3]">|</span>
-        <button className="rounded p-1 hover:bg-[#eef2f8] hover:text-brand disabled:opacity-40" onClick={() => setScale((s) => Math.max(0.6, +(s - 0.15).toFixed(2)))} disabled={scale <= 0.6} aria-label="缩小">
+        <span className="text-neutral">|</span>
+        <button className="rounded p-1 hover:bg-raise hover:text-brand disabled:opacity-40" onClick={() => setScale((s) => Math.max(0.6, +(s - 0.15).toFixed(2)))} disabled={scale <= 0.6} aria-label="缩小">
           <Minus size={13} />
         </button>
         <span className="w-10 text-center tabular-nums">{Math.round(scale * 100)}%</span>
-        <button className="rounded p-1 hover:bg-[#eef2f8] hover:text-brand disabled:opacity-40" onClick={() => setScale((s) => Math.min(2.5, +(s + 0.15).toFixed(2)))} disabled={scale >= 2.5} aria-label="放大">
+        <button className="rounded p-1 hover:bg-raise hover:text-brand disabled:opacity-40" onClick={() => setScale((s) => Math.min(2.5, +(s + 0.15).toFixed(2)))} disabled={scale >= 2.5} aria-label="放大">
           <Plus size={13} />
         </button>
         <div className="ml-auto flex items-center gap-3 text-ink-3">
@@ -354,9 +354,9 @@ function PdfViewer({ doc }: { doc: DocumentDto }) {
           </button>
         </div>
       </div>
-      <div className="flex min-h-[420px] justify-center bg-[#f1f3f7] p-6">
+      <div className="flex min-h-[420px] justify-center bg-chip p-6">
         {rendering && !pages && <div className="self-center text-[12.5px] text-ink-3">正在加载 PDF…</div>}
-        <canvas ref={canvasRef} className={`rounded bg-white shadow-[0_6px_24px_rgb(20_30_50/0.12)] transition-opacity ${rendering ? 'opacity-60' : 'opacity-100'}`} />
+        <canvas ref={canvasRef} className={`rounded bg-card shadow-pop transition-opacity ${rendering ? 'opacity-60' : 'opacity-100'}`} />
       </div>
     </div>
   )
@@ -466,11 +466,11 @@ function PptxViewer({ doc }: { doc: DocumentDto }) {
         <span className="ml-auto tabular-nums text-ink-3">
           <b className="text-ink">{active + 1}</b> / {slides.length}
         </span>
-        <button className="rounded p-1 hover:bg-[#eef2f8] hover:text-brand disabled:opacity-40" disabled={active === 0} onClick={() => setActive((i) => i - 1)} aria-label="上一页">
+        <button className="rounded p-1 hover:bg-raise hover:text-brand disabled:opacity-40" disabled={active === 0} onClick={() => setActive((i) => i - 1)} aria-label="上一页">
           <ChevronLeft size={14} />
         </button>
         <button
-          className="rounded p-1 hover:bg-[#eef2f8] hover:text-brand disabled:opacity-40"
+          className="rounded p-1 hover:bg-raise hover:text-brand disabled:opacity-40"
           disabled={active === slides.length - 1}
           onClick={() => setActive((i) => i + 1)}
           aria-label="下一页"
@@ -485,7 +485,7 @@ function PptxViewer({ doc }: { doc: DocumentDto }) {
               key={i}
               onClick={() => setActive(i)}
               className={`truncate rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors ${
-                i === active ? 'bg-brand-soft font-medium text-brand' : 'text-ink-2 hover:bg-[#f6f8fb]'
+                i === active ? 'bg-brand-soft font-medium text-brand' : 'text-ink-2 hover:bg-raise'
               }`}
             >
               {i + 1}. {s[0] ?? `第 ${i + 1} 页`}
@@ -596,7 +596,7 @@ function TextViewer({ doc }: { doc: DocumentDto }) {
         </span>
       </div>
       {toc.length > 1 && (
-        <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line bg-[#fbfcfd] px-4 py-2">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line bg-sunken px-4 py-2">
           {toc.slice(0, 12).map((t) => (
             <span key={t.id} className={`text-[11.5px] ${t.level <= 2 ? 'font-medium text-ink-2' : 'text-ink-3'}`}>
               {t.text}

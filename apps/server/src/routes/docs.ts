@@ -14,7 +14,7 @@ import {
 } from '@zhiji/shared'
 import type { Client } from '@libsql/client'
 import { createReadStream, statSync } from 'node:fs'
-import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { ApiError, conflict, notFound, ok } from '../lib/errors.ts'
@@ -145,7 +145,7 @@ export function docRoutes(db: Client, docsDir: string) {
       if (String(parent.rows[0].parent_id ?? '') === id) throw conflict('不能移动到自己的子分类下')
     }
     const sets: string[] = []
-    const args: unknown[] = []
+    const args: (string | number | null)[] = []
     if (input.name !== undefined) (sets.push('name = ?'), args.push(input.name))
     if (input.icon !== undefined) (sets.push('icon = ?'), args.push(input.icon))
     if (input.parentId !== undefined) (sets.push('parent_id = ?'), args.push(input.parentId))
@@ -195,7 +195,7 @@ export function docRoutes(db: Client, docsDir: string) {
   app.get('/', async (c) => {
     const q = parse(DocListQuery, c.req.query())
     const where: string[] = []
-    const args: unknown[] = []
+    const args: (string | number | null)[] = []
     if (q.q) {
       where.push(' AND d.name LIKE ?')
       args.push(`%${q.q}%`)
@@ -300,7 +300,7 @@ export function docRoutes(db: Client, docsDir: string) {
       if (!cat.rows.length) throw notFound('目标分类')
     }
     const sets: string[] = []
-    const args: unknown[] = []
+    const args: (string | number | null)[] = []
     if (input.name !== undefined) (sets.push('name = ?'), args.push(input.name))
     if (input.categoryId !== undefined) (sets.push('category_id = ?'), args.push(input.categoryId))
     if (input.starred !== undefined) (sets.push('starred = ?'), args.push(input.starred ? 1 : 0))
@@ -309,6 +309,19 @@ export function docRoutes(db: Client, docsDir: string) {
     await db.execute(`UPDATE documents SET ${sets.join(', ')} WHERE id = ?`, args)
     const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
     return ok(c, toDoc(r.rows[0]))
+  })
+
+  /** 软删除恢复（文件本体保留在磁盘，撤销删除后立即可预览） */
+  app.post('/:id/restore', async (c) => {
+    const id = c.req.param('id')
+    const now = Date.now()
+    const r = await db.execute(
+      'UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL',
+      [now, id],
+    )
+    if (r.rowsAffected === 0) throw notFound('文档')
+    const row = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
+    return ok(c, toDoc(row.rows[0]))
   })
 
   /** 原始文件：inline 供预览，?download=1 时以附件下载 */
@@ -373,15 +386,11 @@ export function docRoutes(db: Client, docsDir: string) {
 
   app.delete('/:id', async (c) => {
     const id = c.req.param('id')
-    const r = await db.execute('SELECT storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    const r = await db.execute('SELECT id FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
     if (!r.rows.length) throw notFound('文档')
-    const storageKey = String(r.rows[0].storage_key)
     const now = Date.now()
+    // 只做软删除：文件保留在磁盘，撤销删除后立即可预览；彻底清理交给回收站（后续版本）
     await db.execute('UPDATE documents SET deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id])
-    // 只删除上传目录内的文件；演示数据的 storage_key 为 seed/... 不会被误删
-    if (storageKey && !storageKey.includes('/') && !storageKey.includes('..')) {
-      await unlink(join(docsDir, storageKey)).catch(() => {})
-    }
     return ok(c, { deleted: true })
   })
 

@@ -7,6 +7,7 @@ import { Dropdown, MenuItem, MenuDivider } from '@/components/Dropdown'
 import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/States'
 import { ListPicker, QuickDuePicker, TodoCheckbox, listTagStyle } from '@/components/todo-ui'
 import { QuickAddTodoModal } from '@/components/QuickAddTodo'
+import { QuickAddBar } from '@/components/QuickAddBar'
 import { api } from '@/lib/api'
 import { FileIcon } from '@/components/FileIcon'
 import { fmtBytes, fmtSizeLong, fmtTime } from '@/lib/format'
@@ -24,24 +25,12 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
   const invalidate = useInvalidate()
   const toast = useToast()
   const [quickAdd, setQuickAdd] = useState(false)
-  const [draft, setDraft] = useState('')
   const lists = useQuery({ queryKey: ['todo-lists'], queryFn: () => api.get<TodoListDto[]>('/todos/lists') })
 
   // 首页行内勾选：乐观更新，失败回滚
   const toggle = useMutation({
     mutationFn: (t: TodoDto) => api.patch(`/todos/${t.id}`, { done: !t.done }),
     onSuccess: () => invalidate(),
-    onError: (e: Error) => toast.error(e.message),
-  })
-
-  const addQuick = useMutation({
-    mutationFn: (title: string) =>
-      api.post('/todos', { title, listId: lists.data?.[0]?.id, priority: 'normal', dueAt: null }),
-    onSuccess: () => {
-      setDraft('')
-      toast.success('已添加到待办')
-      invalidate()
-    },
     onError: (e: Error) => toast.error(e.message),
   })
 
@@ -60,6 +49,17 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
+  }, [navigate])
+
+  // 命令面板动作（⌘K）
+  useEffect(() => {
+    const onAction = (e: Event) => {
+      const d = (e as CustomEvent).detail
+      if (d === 'new-todo') setQuickAdd(true)
+      if (d === 'new-note') navigate('/notes?new=1')
+    }
+    window.addEventListener('zhiji:action', onAction)
+    return () => window.removeEventListener('zhiji:action', onAction)
   }, [navigate])
 
   const dueText = data
@@ -95,7 +95,7 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
               <button
                 key={q.title}
                 onClick={q.run}
-                className="card group flex items-center gap-4 p-5 text-left transition-[transform,box-shadow,border-color] duration-200 hover:-translate-y-0.5 hover:border-[#e3eaf6] hover:shadow-hover"
+                className="card group flex items-center gap-4 p-5 text-left transition-[transform,box-shadow,border-color] duration-200 hover:-translate-y-0.5 hover:border-edge hover:shadow-hover"
                 style={{ borderWidth: 1, borderColor: 'transparent' }}
               >
                 <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${q.tone} transition-transform duration-200 group-hover:scale-105`}>
@@ -115,16 +115,17 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
               <h2 className="card-title">我的记录</h2>
               <span className="text-xs text-ink-3">数据概览</span>
             </div>
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
               {[
                 { label: '文档', value: data.counts.documents, tone: 'text-brand', to: '/library', icon: <LayoutGrid size={15} /> },
                 { label: '笔记', value: data.counts.notes, tone: 'text-ok', to: '/notes', icon: <PenLine size={15} /> },
                 { label: '未完成待办', value: data.counts.todos, tone: 'text-plum', to: '/todos', icon: <CheckSquare size={15} /> },
+                { label: '本周完成', value: data.weeklyCompleted, tone: 'text-warn', to: '/todos?view=done', icon: <CheckSquare size={15} /> },
               ].map((s) => (
                 <Link
                   key={s.label}
                   to={s.to}
-                  className="group rounded-xl border border-[#f0f3f9] bg-[#f9fafc] px-5 py-4 transition-colors hover:border-[#dbe4f0] hover:bg-white"
+                  className="group rounded-xl border border-line bg-sunken px-5 py-4 transition-colors hover:border-edge hover:bg-card"
                 >
                   <div className={`font-numeric text-[26px] leading-tight tracking-[0.5px] ${s.tone}`}>{s.value}</div>
                   <div className="mt-1.5 flex items-center gap-1.5 text-xs text-ink-3">
@@ -148,45 +149,9 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
                     全部待办 →
                   </Link>
                 </div>
-                <form
-                  className="mx-5 my-3 flex items-center gap-2 rounded-[10px] border border-line bg-[#f8fafc] py-1 pl-2.5 pr-1.5 transition-colors focus-within:border-brand focus-within:bg-white sm:mx-6"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    if (!lists.data?.length) return toast.error('还没有待办清单，请先到待办页创建一个')
-                    if (draft.trim()) addQuick.mutate(draft.trim())
-                  }}
-                >
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] bg-brand-soft text-[13px] text-brand">＋</span>
-                  <input
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    placeholder="输入待办事项，回车保存…"
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                        e.preventDefault()
-                        if (draft.trim() && !addQuick.isPending) addQuick.mutate(draft.trim())
-                      }
-                    }}
-                    className="min-w-0 flex-1 bg-transparent py-2 text-[13px] outline-none placeholder:text-ink-3"
-                  />
-                  <Dropdown
-                    align="right"
-                    label="更多添加选项"
-                    triggerClassName="rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs text-ink-2 hover:text-brand"
-                    trigger="设置"
-                  >
-                    {(close) => (
-                      <MenuItem
-                        onClick={() => {
-                          close()
-                          setQuickAdd(true)
-                        }}
-                      >
-                        含清单 / 优先级 / 截止时间
-                      </MenuItem>
-                    )}
-                  </Dropdown>
-                </form>
+                <div className="mx-3 my-2 sm:mx-4">
+                  <QuickAddBar defaultListId={lists.data?.find((l) => l.isInbox)?.id} />
+                </div>
                 <div className="px-3 pb-3 sm:px-4">
                   {data.todayTodos.length === 0 ? (
                     <EmptyState
@@ -200,7 +165,7 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
                       }
                     />
                   ) : (
-                    <ul className="flex flex-col divide-y divide-[#f4f6f9]">
+                    <ul className="flex flex-col divide-y divide-divider">
                       {data.todayTodos.map((t) => (
                         <li key={t.id}>
                           <HomeTodoRow
@@ -227,7 +192,7 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
                   {data.recentNotes.length === 0 ? (
                     <EmptyState title="还没有笔记" hint="写下的第一条会出现在这里。" icon={<PenLine size={20} />} />
                   ) : (
-                    <ul className="flex flex-col divide-y divide-[#f4f6f9]">
+                    <ul className="flex flex-col divide-y divide-divider">
                       {data.recentNotes.map((n) => (
                         <li key={n.id}>
                           <NoteRow note={n} onOpen={() => navigate('/notes?new=0')} />
@@ -257,7 +222,7 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
                         <Link
                           key={cat.id}
                           to={`/library?cat=${cat.id}`}
-                          className="group flex items-center gap-3.5 rounded-[10px] px-2 py-2.5 transition-colors hover:bg-[#f6f8fb]"
+                          className="group flex items-center gap-3.5 rounded-[10px] px-2 py-2.5 transition-colors hover:bg-raise"
                         >
                           <div className={`flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[10px] text-[16px] ${CAT_TONE[i % CAT_TONE.length]}`}>
                             {cat.icon}
@@ -286,10 +251,10 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
                   {data.recentDocs.length === 0 ? (
                     <EmptyState title="还没有打开过文档" hint="打开过的文档会记录在这里。" icon={<Star size={20} />} />
                   ) : (
-                    <ul className="flex flex-col divide-y divide-[#f4f6f9]">
+                    <ul className="flex flex-col divide-y divide-divider">
                       {data.recentDocs.map((d) => (
                         <li key={d.id}>
-                          <Link to={`/docs/${d.id}`} className="group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-[#f8fafc]">
+                          <Link to={`/docs/${d.id}`} className="group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-raise">
                             <FileIcon ext={d.ext} />
                             <div className="min-w-0 flex-1">
                               <div className="truncate text-[13px] font-medium transition-colors group-hover:text-brand">{d.name}</div>
@@ -323,7 +288,7 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
 
 function HomeTodoRow({ todo, onToggle, onOpen }: { todo: TodoDto; onToggle: () => void; onOpen: () => void }) {
   return (
-    <div className="group flex items-start gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-[#f8fafc]">
+    <div className="group flex items-start gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-raise">
       <TodoCheckbox done={todo.done} onToggle={onToggle} label={todo.title} />
       <div className="min-w-0 flex-1">
         <button onClick={onOpen} className={`block w-full truncate text-left text-[13.5px] hover:text-brand ${todo.done ? 'text-ink-3 line-through' : ''}`}>
@@ -331,7 +296,7 @@ function HomeTodoRow({ todo, onToggle, onOpen }: { todo: TodoDto; onToggle: () =
         </button>
         <div className="mt-1 flex items-center gap-2">
           {todo.priority === 'high' && <span className="tag bg-danger-soft text-danger">高优先级</span>}
-          <span className="tag bg-[#f1f3f7] text-ink-2">{todo.listName}</span>
+          <span className="tag bg-chip text-ink-2">{todo.listName}</span>
           {todo.dueAt && <span className="text-[11.5px] tabular-nums text-ink-3">⏱ {fmtDueShort(todo.dueAt)}</span>}
         </div>
       </div>
@@ -344,15 +309,15 @@ function NoteRow({ note, onOpen }: { note: NoteDto; onOpen: () => void }) {
     方法论: 'bg-plum',
     会议: 'bg-brand',
     读书: 'bg-warn',
-    碎片: 'bg-[#c3ccd9]',
+    碎片: 'bg-neutral',
     生活: 'bg-ok',
   }
   return (
     <Link
       to={`/notes?note=${note.id}`}
-      className="group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-[#f8fafc]"
+      className="group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-raise"
     >
-      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${tone[note.category] ?? 'bg-[#c3ccd9]'}`} />
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${tone[note.category] ?? 'bg-neutral'}`} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-[13.5px] font-medium transition-colors group-hover:text-brand">{note.title}</div>
         <div className="truncate text-xs text-ink-3">
@@ -385,10 +350,10 @@ function HomeSkeleton() {
         ))}
       </div>
       <div className="card p-6">
-        <div className="mb-4 h-4 w-24 animate-pulse rounded bg-[#eef1f6]" />
+        <div className="mb-4 h-4 w-24 animate-pulse rounded bg-raise" />
         <div className="grid grid-cols-3 gap-3.5">
           {[0, 1, 2].map((i) => (
-            <div key={i} className="h-[84px] animate-pulse rounded-xl bg-[#f4f6f9]" />
+            <div key={i} className="h-[84px] animate-pulse rounded-xl bg-raise" />
           ))}
         </div>
       </div>

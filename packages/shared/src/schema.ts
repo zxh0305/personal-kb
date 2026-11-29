@@ -19,7 +19,10 @@ export type PagedQuery = z.infer<typeof PagedQuery>
 export const Priority = z.enum(['normal', 'high'])
 export type Priority = z.infer<typeof Priority>
 
-export const TodoListView = z.enum(['open', 'today', 'week', 'overdue', 'done', 'all'])
+export const Recurrence = z.enum(['daily', 'weekly', 'monthly'])
+export type Recurrence = z.infer<typeof Recurrence>
+
+export const TodoListView = z.enum(['open', 'today', 'week', 'upcoming', 'overdue', 'done', 'all'])
 export type TodoListView = z.infer<typeof TodoListView>
 
 /** 清单 + 未完成数（GET /todos/lists 返回） */
@@ -47,16 +50,36 @@ export interface TodoDto {
   dueAt: Millis | null
   done: boolean
   completedAt: Millis | null
+  /** 重复规则：完成时自动生成下一次 */
+  recurrence: Recurrence | null
+  createdAt: Millis
+  updatedAt: Millis
+}
+
+/** PATCH /todos/:id 的返回：完成重复任务时会带上自动生成的下一次 */
+export interface TodoPatchResult extends TodoDto {
+  spawned: TodoDto | null
+}
+
+export interface TodoListDto {
+  id: string
+  name: string
+  color: string
+  sortOrder: number
+  /** 收件箱：快速捕获默认去向，不可删除 */
+  isInbox: boolean
   createdAt: Millis
   updatedAt: Millis
 }
 
 export const TodoCreateInput = z.object({
   title: z.string().trim().min(1, '待办内容不能为空').max(200),
-  listId: Id,
+  /** 省略时进入收件箱 */
+  listId: Id.optional(),
   priority: Priority.default('normal'),
   dueAt: z.number().int().nullable().default(null),
   note: z.string().max(2000).nullable().default(null),
+  recurrence: Recurrence.nullable().default(null),
 })
 export type TodoCreateInput = z.infer<typeof TodoCreateInput>
 
@@ -68,6 +91,7 @@ export const TodoUpdateInput = z
     dueAt: z.number().int().nullable(),
     note: z.string().max(2000).nullable(),
     done: z.boolean(),
+    recurrence: Recurrence.nullable(),
   })
   .partial()
   .refine((v) => Object.keys(v).length > 0, { message: '没有需要更新的字段' })
@@ -233,6 +257,8 @@ export interface DocCategoryWithCount extends DocCategoryDto {
 export interface OverviewDto {
   /** 服务端计算日期所用的时区，前端据此格式化展示 */
   timeZone: string
+  /** 本周一以来完成的待办数（首页「本周完成」） */
+  weeklyCompleted: number
   greeting: string
   nickname: string
   counts: Counts

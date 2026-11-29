@@ -32,7 +32,7 @@ export function TodoCheckbox({
       className={`mt-0.5 flex shrink-0 items-center justify-center rounded-[6px] border-[1.5px] transition-[background,border-color,transform] duration-150 active:scale-90 ${
         done
           ? 'border-ok bg-ok text-white'
-          : 'border-[#ccd4e0] bg-white hover:border-ok hover:bg-ok-soft hover:text-ok'
+          : 'border-[#ccd4e0] bg-card hover:border-ok hover:bg-ok-soft hover:text-ok'
       }`}
       style={{ width: dim, height: dim }}
     >
@@ -42,6 +42,8 @@ export function TodoCheckbox({
 }
 
 /* ---------------- 标签 ---------------- */
+
+const REPEAT_LABEL: Record<string, string> = { daily: '每天', weekly: '每周', monthly: '每月' }
 
 const LIST_SWATCHES = ['#3f7dfb', '#e0a020', '#12a37b', '#5f6b7d', '#7a63e8', '#d9534f']
 
@@ -73,6 +75,7 @@ export function TodoRow({
   onSetDue,
   onMove,
   onDelete,
+  selected,
 }: {
   todo: TodoDto
   lists: TodoListDto[]
@@ -81,6 +84,7 @@ export function TodoRow({
   onSetDue: () => void
   onMove: (listId: string) => void
   onDelete: () => void
+  selected?: boolean
 }) {
   const due = fmtDue(todo.dueAt)
   const list = lists.find((l) => l.id === todo.listId)
@@ -95,7 +99,11 @@ export function TodoRow({
       : null
 
   return (
-    <div className="group relative flex items-start gap-3 rounded-[10px] px-2.5 py-2.5 transition-colors hover:bg-[#f7f9fc]">
+    <div
+      className={`group relative flex items-start gap-3 rounded-[10px] px-2.5 py-2.5 transition-colors hover:bg-raise ${
+        selected ? 'bg-brand-soft/60 ring-1 ring-brand/30' : ''
+      }`}
+    >
       <TodoCheckbox done={todo.done} onToggle={onToggle} label={todo.title} />
       <div className="min-w-0 flex-1">
         <button
@@ -112,6 +120,11 @@ export function TodoRow({
           <span className="tag" style={list ? listTagStyle(list.color) : undefined}>
             {todo.listName}
           </span>
+          {todo.recurrence && (
+            <span className="tag bg-plum-soft text-plum" title={REPEAT_LABEL[todo.recurrence]}>
+              ↻ {REPEAT_LABEL[todo.recurrence]}
+            </span>
+          )}
           {todo.dueAt != null && (
             <span
               className={`inline-flex items-center gap-0.5 text-[11.5px] tabular-nums ${
@@ -127,7 +140,7 @@ export function TodoRow({
         <Dropdown
           align="right"
           label={`「${todo.title}」的更多操作`}
-          triggerClassName="rounded-md px-1.5 py-0.5 text-ink-3 transition-colors hover:bg-[#eef2f8] hover:text-ink"
+          triggerClassName="rounded-md px-1.5 py-0.5 text-ink-3 transition-colors hover:bg-raise hover:text-ink"
           trigger={<span className="block text-[16px] leading-[18px]">⋯</span>}
         >
           {(close) => (
@@ -224,7 +237,7 @@ export function ListPicker({
       triggerClassName={
         variant === 'button'
           ? 'btn btn-ghost !py-[7px] !text-[12.5px]'
-          : 'inline-flex items-center gap-1 rounded-lg bg-[#f4f6fa] px-2.5 py-1.5 text-xs text-ink-2 transition-colors hover:text-brand'
+          : 'inline-flex items-center gap-1 rounded-lg bg-raise px-2.5 py-1.5 text-xs text-ink-2 transition-colors hover:text-brand'
       }
       trigger={listTrigger(lists, value, fallbackLabel)}
     >
@@ -282,7 +295,7 @@ export function QuickDuePicker({ onPick, label = '设置时间' }: { onPick: (du
   return (
     <Dropdown
       label="设置截止时间"
-      triggerClassName="inline-flex items-center gap-1 rounded-lg bg-[#f4f6fa] px-2.5 py-1.5 text-xs text-ink-2 transition-colors hover:text-brand"
+      triggerClassName="inline-flex items-center gap-1 rounded-lg bg-raise px-2.5 py-1.5 text-xs text-ink-2 transition-colors hover:text-brand"
       trigger={
         <>
           {label}
@@ -339,7 +352,7 @@ export function SearchBox({
   const [focused, setFocused] = useState(false)
   return (
     <label
-      className={`flex items-center gap-2 rounded-[10px] border bg-white px-3 transition-[border-color,box-shadow] ${
+      className={`flex items-center gap-2 rounded-[10px] border bg-card px-3 transition-[border-color,box-shadow] ${
         focused ? 'border-brand shadow-[0_0_0_3px_var(--color-brand-ring)]' : 'border-line'
       } ${className}`}
     >

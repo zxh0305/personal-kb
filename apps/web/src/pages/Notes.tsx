@@ -122,6 +122,18 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  // 命令面板动作（⌘K → 写笔记）
+  useEffect(() => {
+    const onAction = (e: Event) => {
+      if ((e as CustomEvent).detail === 'new-note') {
+        setEditing(null)
+        setEditorOpen(true)
+      }
+    }
+    window.addEventListener('zhiji:action', onAction)
+    return () => window.removeEventListener('zhiji:action', onAction)
+  }, [])
+
   const totalCount = useMemo(() => tops.reduce((s, f) => s + f.count, 0), [tops])
 
   return (
@@ -138,7 +150,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
         <aside className="card px-2 py-3 lg:sticky lg:top-[72px]">
           <div className="mb-1 flex items-center justify-between px-2.5">
             <span className="text-[11.5px] tracking-[0.4px] text-ink-3">文件夹</span>
-            <button className="rounded p-0.5 text-ink-3 hover:bg-[#f3f5f9] hover:text-brand" onClick={() => setFolderModal(true)} aria-label="新建文件夹">
+            <button className="rounded p-0.5 text-ink-3 hover:bg-raise hover:text-brand" onClick={() => setFolderModal(true)} aria-label="新建文件夹">
               <Plus size={14} />
             </button>
           </div>
@@ -156,7 +168,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
             <div key={f.id}>
               <FolderItem
                 active={folderId === f.id}
-                icon={<span className="inline-block h-2 w-2 rounded-sm bg-[#c5cfdd]" />}
+                icon={<span className="inline-block h-2 w-2 rounded-sm bg-neutral" />}
                 label={f.name}
                 count={f.count}
                 onClick={() => {
@@ -196,7 +208,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
             }}
           />
           <button
-            className="mt-1 flex w-full items-center gap-2 rounded-[9px] px-2.5 py-2 text-[13px] text-ink-3 transition-colors hover:bg-[#f6f8fb] hover:text-brand"
+            className="mt-1 flex w-full items-center gap-2 rounded-[9px] px-2.5 py-2 text-[13px] text-ink-3 transition-colors hover:bg-raise hover:text-brand"
             onClick={() => setFolderModal(true)}
           >
             <FolderPlus size={13} /> 新建文件夹
@@ -240,7 +252,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
             <button
               onClick={() => setCategory(undefined)}
               className={`rounded-full border px-3 py-1 text-[12px] transition-colors ${
-                !category ? 'border-ink bg-ink text-white' : 'border-line bg-white text-ink-2 hover:border-[#d7dfeb]'
+                !category ? 'border-ink bg-ink text-white' : 'border-line bg-card text-ink-2 hover:border-edge'
               }`}
             >
               全部
@@ -257,12 +269,12 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
                   style={
                     active
                       ? { background: style.color, borderColor: style.color, color: '#fff' }
-                      : { background: '#fff', borderColor: '#eceef2', color: '#5f6b7d' }
+                      : { background: 'var(--color-card)', borderColor: 'var(--color-line)', color: 'var(--color-ink-2)' }
                   }
                 >
                   <span
                     className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle"
-                    style={{ background: active ? '#fff' : style.color }}
+                    style={{ background: active ? 'var(--color-card)' : style.color }}
                   />
                   {c}
                   {n ? <span className={active ? 'ml-1 opacity-80' : 'ml-1 text-ink-3'}>{n}</span> : null}
@@ -308,9 +320,9 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
               ))}
               <button
                 onClick={openNew}
-                className="group flex min-h-[132px] flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-[#d7dfeb] bg-white/50 text-ink-3 transition-all hover:border-brand hover:bg-brand-soft/40 hover:text-brand"
+                className="group flex min-h-[132px] flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-edge bg-card/50 text-ink-3 transition-all hover:border-brand hover:bg-brand-soft/40 hover:text-brand"
               >
-                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#f1f4f9] text-[18px] transition-colors group-hover:bg-white">
+                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-raise text-[18px] transition-colors group-hover:bg-card">
                   ＋
                 </span>
                 <span className="text-[12.5px]">新建一条笔记</span>
@@ -330,6 +342,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
           if (query.get('new')) navigate('/notes')
         }}
         onSaved={() => invalidate()}
+        onSwitchNote={(n) => setEditing(n)}
       />
       <NewFolderModal
         open={folderModal}
@@ -387,7 +400,7 @@ function FolderItem({
   onDelete?: () => void
 }) {
   return (
-    <div className={`group flex items-center rounded-[9px] pr-1 transition-colors ${active ? 'bg-brand-soft' : 'hover:bg-[#f6f8fb]'}`}>
+    <div className={`group flex items-center rounded-[9px] pr-1 transition-colors ${active ? 'bg-brand-soft' : 'hover:bg-raise'}`}>
       <button
         onClick={onClick}
         className={`flex min-w-0 flex-1 items-center gap-2 py-[7px] text-left text-[13px] ${
@@ -424,7 +437,7 @@ function NoteCard({ note, onOpen, onStar, onDelete }: { note: NoteDto; onOpen: (
         <span className="tag" style={{ background: style.soft, color: style.color }}>
           {note.category}
         </span>
-        {note.folderName && <span className="tag bg-[#f1f3f7] text-ink-2">{note.folderName}</span>}
+        {note.folderName && <span className="tag bg-chip text-ink-2">{note.folderName}</span>}
       </div>
       <h3 className="relative z-10 line-clamp-2 text-[14px] font-semibold leading-snug transition-colors group-hover:text-brand">{note.title}</h3>
       <p className="relative z-10 mt-1.5 line-clamp-3 text-[12.5px] leading-relaxed text-ink-3">{preview || '（暂无内容）'}</p>
@@ -432,7 +445,7 @@ function NoteCard({ note, onOpen, onStar, onDelete }: { note: NoteDto; onOpen: (
         <span>{fmtTime(note.updatedAt)}</span>
         <div className="z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
           <button
-            className="rounded p-1 hover:bg-[#f3f5f9] hover:text-danger"
+            className="rounded p-1 hover:bg-raise hover:text-danger"
             onClick={(e) => {
               e.stopPropagation()
               onDelete()
@@ -444,8 +457,8 @@ function NoteCard({ note, onOpen, onStar, onDelete }: { note: NoteDto; onOpen: (
         </div>
       </div>
       <button
-        className={`absolute right-3 top-3 z-20 rounded-md p-1 transition-colors hover:bg-[#f6f8fb] ${
-          note.starred ? 'text-warn' : 'text-[#d3dbe6] opacity-0 group-hover:opacity-100 max-sm:opacity-100'
+        className={`absolute right-3 top-3 z-20 rounded-md p-1 transition-colors hover:bg-raise ${
+          note.starred ? 'text-warn' : 'text-neutral opacity-0 group-hover:opacity-100 max-sm:opacity-100'
         }`}
         onClick={(e) => {
           e.stopPropagation()
@@ -468,12 +481,15 @@ export function NoteEditorModal({
   folders,
   onClose,
   onSaved,
+  onSwitchNote,
 }: {
   open: boolean
   note: NoteDto | null
   folders: FolderWithCount[]
   onClose: () => void
   onSaved: () => void
+  /** 双链跳转 / 反向链接切换：交给父组件更新 note prop */
+  onSwitchNote: (n: NoteDto) => void
 }) {
   const toast = useToast()
   const [title, setTitle] = useState('')
@@ -481,7 +497,9 @@ export function NoteEditorModal({
   const [category, setCategory] = useState<NoteCategory>('碎片')
   const [folderId, setFolderId] = useState<string | null>(null)
   const [preview, setPreview] = useState(false)
+  const [draft, setDraft] = useState<{ title: string; content: string } | null>(null)
   const titleRef = useRef<HTMLInputElement>(null)
+  const draftKey = note ? `zhiji-draft:${note.id}` : 'zhiji-draft:new'
 
   useEffect(() => {
     if (!open) return
@@ -490,8 +508,63 @@ export function NoteEditorModal({
     setCategory(note?.category ?? '碎片')
     setFolderId(note?.folderId ?? null)
     setPreview(false)
+    // 崩溃保护：上次未保存的草稿
+    try {
+      const raw = localStorage.getItem(draftKey)
+      const parsed = raw ? (JSON.parse(raw) as { title: string; content: string }) : null
+      const base = note ?? { title: '', content: '' }
+      if (parsed && (parsed.title !== base.title || parsed.content !== base.content)) setDraft(parsed)
+      else setDraft(null)
+    } catch {
+      setDraft(null)
+    }
     setTimeout(() => titleRef.current?.focus(), 30)
   }, [open, note])
+
+  // 草稿持续写入（400ms 防抖）
+  useEffect(() => {
+    if (!open) return
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(draftKey, JSON.stringify({ title, content }))
+      } catch {}
+    }, 400)
+    return () => clearTimeout(t)
+  }, [open, title, content, draftKey])
+
+  // 清除草稿
+  const clearDraft = () => {
+    try {
+      localStorage.removeItem(draftKey)
+    } catch {}
+    setDraft(null)
+  }
+
+  // 反向链接（仅编辑已存在的笔记时）
+  const backlinks = useQuery({
+    queryKey: ['note-backlinks', note?.id],
+    queryFn: () => api.get<{ id: string; title: string }[]>(`/notes/${note!.id}/backlinks`),
+    enabled: open && !!note,
+  })
+
+  /** 双链跳转：存在则打开该笔记；不存在则创建一篇并打开 */
+  const openWiki = async (title: string) => {
+    try {
+      clearDraft()
+      onSwitchNote(await api.get<NoteDto>(`/notes/by-title?title=${encodeURIComponent(title)}`))
+    } catch {
+      const created = await api.post<NoteDto>('/notes', {
+        title,
+        content: `来自 [[${note?.title ?? '新笔记'}]]。\n\n`,
+        category: note?.category ?? '碎片',
+        folderId,
+      })
+      toast.success(`已创建「${title}」`)
+      clearDraft()
+      onSaved()
+      onSwitchNote(created)
+    }
+  }
 
   const save = useMutation({
     mutationFn: () => {
@@ -499,6 +572,9 @@ export function NoteEditorModal({
       return note ? api.patch(`/notes/${note.id}`, payload) : api.post('/notes', payload)
     },
     onSuccess: () => {
+      try {
+        localStorage.removeItem(draftKey)
+      } catch {}
       toast.success(note ? '笔记已保存' : '笔记已创建')
       onSaved()
       onClose()
@@ -550,7 +626,7 @@ export function NoteEditorModal({
                 style={
                   active
                     ? { background: style.color, borderColor: style.color, color: '#fff' }
-                    : { background: '#fff', borderColor: '#eceef2', color: '#5f6b7d' }
+                    : { background: 'var(--color-card)', borderColor: 'var(--color-line)', color: 'var(--color-ink-2)' }
                 }
               >
                 {c}
@@ -561,7 +637,7 @@ export function NoteEditorModal({
         <div className="ml-auto flex items-center gap-2">
           <Dropdown
             label="选择文件夹"
-            triggerClassName="inline-flex items-center gap-1 rounded-lg bg-[#f4f6fa] px-2.5 py-1.5 text-xs text-ink-2 hover:text-brand"
+            triggerClassName="inline-flex items-center gap-1 rounded-lg bg-raise px-2.5 py-1.5 text-xs text-ink-2 hover:text-brand"
             trigger={
               <>
                 {folderId ? (folders.find((f) => f.id === folderId)?.name ?? '文件夹') : '不分类'}
@@ -613,22 +689,52 @@ export function NoteEditorModal({
             )}
           </Dropdown>
           <div className="flex rounded-lg border border-line p-0.5 text-[11.5px]">
-            <button className={`rounded px-2 py-0.5 ${!preview ? 'bg-[#f1f3f7] font-medium' : 'text-ink-3'}`} onClick={() => setPreview(false)}>
+            <button className={`rounded px-2 py-0.5 ${!preview ? 'bg-chip font-medium' : 'text-ink-3'}`} onClick={() => setPreview(false)}>
               编辑
             </button>
-            <button className={`rounded px-2 py-0.5 ${preview ? 'bg-[#f1f3f7] font-medium' : 'text-ink-3'}`} onClick={() => setPreview(true)}>
+            <button className={`rounded px-2 py-0.5 ${preview ? 'bg-chip font-medium' : 'text-ink-3'}`} onClick={() => setPreview(true)}>
               预览
             </button>
           </div>
         </div>
       </div>
+      {draft && (
+        <div className="mb-3 flex items-center justify-between rounded-xl border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[12.5px]">
+          <span className="text-[#8a6100] dark:text-warn">检测到上次未保存的草稿（{draft.content.length} 字）</span>
+          <span className="flex gap-2">
+            <button
+              className="rounded-lg bg-card px-2.5 py-1 text-[12px] font-medium text-brand hover:underline"
+              onClick={() => {
+                setTitle(draft.title || title)
+                setContent(draft.content)
+                clearDraft()
+              }}
+            >
+              恢复草稿
+            </button>
+            <button className="rounded-lg px-2.5 py-1 text-[12px] text-ink-3 hover:text-ink" onClick={clearDraft}>
+              丢弃
+            </button>
+          </span>
+        </div>
+      )}
       {preview ? (
-        <div className="min-h-[280px] max-h-[52vh] overflow-y-auto rounded-xl border border-line bg-[#fbfcfd] p-4">
-          <div className="md-body text-[13.5px] leading-[1.75] text-ink" dangerouslySetInnerHTML={{ __html: renderMarkdown(content || '（暂无内容）') }} />
+        <div className="min-h-[280px] max-h-[52vh] overflow-y-auto rounded-xl border border-line bg-sunken p-4">
+          <div
+            className="md-body text-[13.5px] leading-[1.75] text-ink"
+            dangerouslySetInnerHTML={{ __html: renderMarkdown(content || '（暂无内容）') }}
+            onClick={(e) => {
+              const wiki = (e.target as HTMLElement).closest('[data-wiki]')
+              if (wiki) {
+                e.preventDefault()
+                void openWiki(wiki.getAttribute('data-wiki')!)
+              }
+            }}
+          />
         </div>
       ) : (
         <textarea
-          className="min-h-[280px] max-h-[52vh] w-full resize-y rounded-xl border border-line bg-[#fbfcfd] p-4 text-[13.5px] leading-relaxed outline-none focus:border-brand focus:bg-white"
+          className="min-h-[280px] max-h-[52vh] w-full resize-y rounded-xl border border-line bg-sunken p-4 text-[13.5px] leading-relaxed outline-none focus:border-brand focus:bg-card"
           placeholder="记录你的想法、摘录或待整理的内容……&#10;&#10;支持 Markdown：# 标题、**粗体**、- 列表、`代码`"
           value={content}
           onChange={(e) => setContent(e.target.value)}
@@ -639,6 +745,30 @@ export function NoteEditorModal({
             }
           }}
         />
+      )}
+
+      {note && (
+        <div className="mt-4 border-t border-line pt-3">
+          <h4 className="mb-1.5 text-[11.5px] tracking-[0.4px] text-ink-3">反向链接</h4>
+          {backlinks.data && backlinks.data.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {backlinks.data.map((l) => (
+                <button
+                  key={l.id}
+                  className="rounded-full bg-plum-soft px-2.5 py-1 text-[11.5px] text-plum hover:underline"
+                  onClick={async () => {
+                    clearDraft()
+                    onSwitchNote(await api.get<NoteDto>(`/notes/${l.id}`))
+                  }}
+                >
+                  {l.title}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[11.5px] text-ink-3">还没有笔记引用 [[{note.title}]]。在其他笔记正文里写 [[{note.title}]] 即可建立链接。</p>
+          )}
+        </div>
       )}
     </Modal>
   )

@@ -61,7 +61,7 @@ export function Modal({ open, title, onClose, children, footer, width = 460, bus
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="rise-in w-full rounded-2xl bg-white p-6 shadow-[0_24px_60px_rgb(20_30_50/0.24)]"
+        className="rise-in w-full rounded-2xl bg-card p-6 shadow-[0_24px_60px_rgb(20_30_50/0.24)]"
         style={{ maxWidth: width }}
       >
         <div className="mb-4 flex items-center justify-between">

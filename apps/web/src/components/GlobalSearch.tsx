@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, CheckSquare, CornerDownLeft, FileText, PenLine, Search } from 'lucide-react'
+import { ArrowRight, CheckSquare, CornerDownLeft, FileText, LayoutGrid, Moon, PenLine, Plus, Search, Settings2, Sun } from 'lucide-react'
+import { getThemePref, setThemePref, type ThemePref } from '@/lib/theme'
 import { api } from '@/lib/api'
 import type { SearchResults } from '@zhiji/shared'
 
@@ -48,14 +49,44 @@ export function GlobalSearch() {
     staleTime: 10_000,
   })
 
+  // 命令：无需输入即可执行（Linear 语义）；输入时按关键词过滤
+  const actions = useMemo(
+    () => [
+      { kind: 'action' as const, icon: <Plus size={13} />, title: '新建待办', meta: 'T', run: () => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-todo' })) },
+      { kind: 'action' as const, icon: <PenLine size={13} />, title: '写笔记', meta: 'N', run: () => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-note' })) },
+      { kind: 'action' as const, icon: <LayoutGrid size={13} />, title: '上传文档', run: () => go('/library?upload=1') },
+      { kind: 'action' as const, icon: <CheckSquare size={13} />, title: '打开待办', run: () => go('/todos') },
+      { kind: 'action' as const, icon: <PenLine size={13} />, title: '打开笔记', run: () => go('/notes') },
+      { kind: 'action' as const, icon: <LayoutGrid size={13} />, title: '打开知识库', run: () => go('/library') },
+      { kind: 'action' as const, icon: <Settings2 size={13} />, title: '打开偏好设置', run: () => go('/settings') },
+      {
+        kind: 'action' as const,
+        icon: getThemePref() === 'dark' ? <Sun size={13} /> : <Moon size={13} />,
+        title: getThemePref() === 'dark' ? '切换到浅色外观' : '切换到深色外观',
+        run: () => {
+          setThemePref((getThemePref() === 'dark' ? 'light' : 'dark') as ThemePref)
+          window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'theme-changed' }))
+        },
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [open],
+  )
+
   const flat = useMemo(() => {
-    if (!data) return []
-    return [
-      ...data.todos.map((t) => ({ kind: 'todo' as const, id: t.id, title: t.title, meta: t.listName, href: `/todos?focus=${t.id}` })),
-      ...data.notes.map((n) => ({ kind: 'note' as const, id: n.id, title: n.title, meta: `${n.category}${n.folderName ? ' · ' + n.folderName : ''}`, href: `/notes?note=${n.id}` })),
-      ...data.documents.map((d) => ({ kind: 'doc' as const, id: d.id, title: d.name, meta: d.categoryPath, href: `/docs/${d.id}` })),
-    ]
-  }, [data])
+    const q = debounced.toLowerCase()
+    const matchedActions = q
+      ? actions.filter((a) => a.title.toLowerCase().includes(q))
+      : actions
+    const results = data
+      ? [
+          ...data.todos.map((t) => ({ kind: 'todo' as const, id: t.id, title: t.title, meta: t.listName, href: `/todos?focus=${t.id}` })),
+          ...data.notes.map((n) => ({ kind: 'note' as const, id: n.id, title: n.title, meta: `${n.category}${n.folderName ? ' · ' + n.folderName : ''}`, href: `/notes?note=${n.id}` })),
+          ...data.documents.map((d) => ({ kind: 'doc' as const, id: d.id, title: d.name, meta: d.categoryPath, href: `/docs/${d.id}` })),
+        ]
+      : []
+    return [...matchedActions.map((a) => ({ ...a, href: '' })), ...results]
+  }, [data, actions, debounced])
 
   useEffect(() => setCursor(0), [debounced])
 
@@ -74,11 +105,18 @@ export function GlobalSearch() {
       setCursor((c) => Math.max(0, c - 1))
     } else if (e.key === 'Enter' && flat[cursor]) {
       e.preventDefault()
-      go(flat[cursor].href)
+      const row = flat[cursor] as { kind: string; href: string; run?: () => void }
+      if (row.kind === 'action' && 'run' in row) {
+        setOpen(false)
+        ;(row as { run: () => void }).run()
+      } else {
+        go(row.href)
+      }
     }
   }
 
   const grouped = [
+    { kind: 'action', label: debounced ? '操作' : '快速操作', icon: <CornerDownLeft size={13} />, rows: flat.filter((x) => x.kind === 'action') },
     { kind: 'todo', label: '待办', icon: <CheckSquare size={13} />, rows: flat.filter((x) => x.kind === 'todo') },
     { kind: 'note', label: '笔记', icon: <PenLine size={13} />, rows: flat.filter((x) => x.kind === 'note') },
     { kind: 'doc', label: '文档', icon: <FileText size={13} />, rows: flat.filter((x) => x.kind === 'doc') },
@@ -88,7 +126,7 @@ export function GlobalSearch() {
     <>
       <button
         onClick={() => setOpen(true)}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-line bg-white px-3 py-2 text-left text-[13px] text-ink-3 transition-colors hover:border-[#d7dfeb] hover:text-ink-2 md:max-w-[320px]"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-line bg-card px-3 py-2 text-left text-[13px] text-ink-3 transition-colors hover:border-edge hover:text-ink-2 md:max-w-[320px]"
         aria-label="搜索（⌘K）"
       >
         <Search size={14} className="shrink-0" />
@@ -106,7 +144,7 @@ export function GlobalSearch() {
           <div
             role="dialog"
             aria-label="全局搜索"
-            className="rise-in w-full max-w-[560px] overflow-hidden rounded-2xl border border-[#e6eaf1] bg-white shadow-[0_28px_70px_rgb(20_30_50/0.26)]"
+            className="rise-in w-full max-w-[560px] overflow-hidden rounded-2xl border border-edge bg-card shadow-[0_28px_70px_rgb(20_30_50/0.26)]"
           >
             <div className="flex items-center gap-2.5 border-b border-line px-4">
               <Search size={16} className="shrink-0 text-ink-3" />
@@ -125,9 +163,9 @@ export function GlobalSearch() {
 
             <div className="max-h-[52vh] overflow-y-auto scrollbar-thin p-2">
               {!debounced && (
-                <div className="px-3 py-6 text-center text-[12.5px] text-ink-3">
-                  输入关键词开始搜索，支持 <kbd className="rounded border border-line px-1">↑</kbd>{' '}
-                  <kbd className="rounded border border-line px-1">↓</kbd> 选择、<kbd className="rounded border border-line px-1">Enter</kbd> 打开
+                <div className="px-3 py-5 text-center text-[12.5px] text-ink-3">
+                  搜索或执行命令 · <kbd className="rounded border border-line px-1">↑</kbd>{' '}
+                  <kbd className="rounded border border-line px-1">↓</kbd> 选择 · <kbd className="rounded border border-line px-1">Enter</kbd> 执行
                 </div>
               )}
               {debounced && isFetching && !data && <div className="px-3 py-6 text-center text-[12.5px] text-ink-3">搜索中…</div>}
@@ -146,17 +184,24 @@ export function GlobalSearch() {
                     const idx = flat.indexOf(row)
                     return (
                       <button
-                        key={`${row.kind}-${row.id}`}
+                        key={`${row.kind}-${'id' in row ? row.id : row.title}`}
                         onMouseEnter={() => setCursor(idx)}
-                        onClick={() => go(row.href)}
+                        onClick={() => {
+                          if (row.kind === 'action' && 'run' in row) {
+                            setOpen(false)
+                            ;(row as { run: () => void }).run()
+                          } else {
+                            go(row.href)
+                          }
+                        }}
                         className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                          idx === cursor ? 'bg-brand-soft' : 'hover:bg-[#f7f9fc]'
+                          idx === cursor ? 'bg-brand-soft' : 'hover:bg-raise'
                         }`}
                       >
                         <span className={`min-w-0 flex-1 truncate text-[13px] ${idx === cursor ? 'text-brand' : 'text-ink'}`}>
                           {row.title}
                         </span>
-                        <span className="shrink-0 text-[11px] text-ink-3">{row.meta}</span>
+                        {'meta' in row && row.meta ? <span className="shrink-0 text-[11px] text-ink-3">{row.meta}</span> : null}
                         {idx === cursor && <CornerDownLeft size={12} className="shrink-0 text-brand" />}
                       </button>
                     )

@@ -6,12 +6,14 @@ interface Toast {
   id: number
   kind: ToastKind
   message: string
+  /** 操作按钮（如「撤销删除」） */
+  action?: { label: string; run: () => void }
 }
 
 interface ToastApi {
-  success: (message: string) => void
+  success: (message: string, action?: { label: string; run: () => void }) => void
   error: (message: string) => void
-  info: (message: string) => void
+  info: (message: string, action?: { label: string; run: () => void }) => void
 }
 
 const ToastContext = createContext<ToastApi | null>(null)
@@ -21,17 +23,17 @@ let seq = 1
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<Toast[]>([])
 
-  const push = useCallback((kind: ToastKind, message: string) => {
+  const push = useCallback((kind: ToastKind, message: string, action?: { label: string; run: () => void }) => {
     const id = seq++
-    setItems((prev) => [...prev.slice(-3), { id, kind, message }])
-    setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), kind === 'error' ? 5200 : 2800)
+    setItems((prev) => [...prev.slice(-3), { id, kind, message, action }])
+    setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), kind === 'error' ? 5200 : action ? 6000 : 2800)
   }, [])
 
   const api = useMemo<ToastApi>(
     () => ({
-      success: (m) => push('success', m),
+      success: (m, action) => push('success', m, action),
       error: (m) => push('error', m),
-      info: (m) => push('info', m),
+      info: (m, action) => push('info', m, action),
     }),
     [push],
   )
@@ -52,7 +54,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 ? 'border-[#f3d3d2] bg-[#fff7f7] text-[#a53732]'
                 : t.kind === 'success'
                   ? 'border-[#cbe9df] bg-[#f4fcf9] text-[#0d7a5c]'
-                  : 'border-line bg-white text-ink-2'
+                  : 'border-line bg-card text-ink-2'
             }`}
           >
             {t.kind === 'error' ? (
@@ -63,6 +65,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <Info size={16} className="mt-0.5 shrink-0" />
             )}
             <span className="flex-1 leading-relaxed">{t.message}</span>
+            {t.action && (
+              <button
+                className="shrink-0 rounded-md px-2 py-0.5 text-[12px] font-semibold text-brand hover:bg-brand-soft"
+                onClick={() => {
+                  t.action!.run()
+                  setItems((prev) => prev.filter((x) => x.id !== t.id))
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
             <button
               className="shrink-0 opacity-50 hover:opacity-100"
               onClick={() => setItems((prev) => prev.filter((x) => x.id !== t.id))}
