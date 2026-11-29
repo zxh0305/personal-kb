@@ -167,6 +167,82 @@ test('知识库：分类最多两级', async () => {
   assert.equal(res.status, 409)
 })
 
+test('知识库：MD 正文应用内编辑并自动留档，可恢复', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
+  const form = new FormData()
+  form.append('file', new File(['# 第一版'], '编辑测试.md', { type: 'text/markdown' }))
+  form.append('categoryId', cats[0].id)
+  const doc = (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))).json()).data as { id: string }
+
+  const saved = (await call('PUT', `/api/library/${doc.id}/content`, { content: '# 第二版\n\n改过的内容' })).json!.data as { ext: string }
+  assert.equal(saved.ext, 'md')
+  const text = (await call('GET', `/api/library/public/${doc.id}/text`)).json!.data as { content: string }
+  assert.ok(text.content.includes('改过的内容'))
+
+  // 历史版本：一条「编辑保存」记录，本体是第一版
+  const vers = (await call('GET', `/api/library/${doc.id}/versions`)).json!.data as {
+    items: { id: string; label: string; ext: string }[]
+  }
+  assert.equal(vers.items.length, 1)
+  assert.equal(vers.items[0].label, '编辑保存')
+  const raw = await app.fetch(new Request(`http://127.0.0.1/api/library/${doc.id}/versions/${vers.items[0].id}/file`))
+  assert.equal(raw.status, 200)
+  assert.ok((await raw.text()).includes('第一版'))
+
+  // 恢复：当前内容先留档「恢复前备份」，随后主文件回到第一版
+  const restored = await call('POST', `/api/library/${doc.id}/versions/${vers.items[0].id}/restore`)
+  assert.equal(restored.status, 200)
+  const back = (await call('GET', `/api/library/public/${doc.id}/text`)).json!.data as { content: string }
+  assert.ok(back.content.includes('第一版'))
+  const vers2 = (await call('GET', `/api/library/${doc.id}/versions`)).json!.data as { items: { label: string }[] }
+  assert.ok(vers2.items.some((v) => v.label === '恢复前备份'))
+
+  // office 类型拒绝直接编辑（提示走替换文件）
+  const form2 = new FormData()
+  form2.append('file', new File(['PK'], 'fake.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))
+  form2.append('categoryId', cats[0].id)
+  const docx = (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form2 }))).json()).data as { id: string }
+  const denied = await call('PUT', `/api/library/${docx.id}/content`, { content: 'x' })
+  assert.equal(denied.status, 415)
+
+  await call('DELETE', `/api/library/${doc.id}`)
+  await call('DELETE', `/api/library/${docx.id}`)
+})
+
+test('知识库：替换文件保留元数据、更新类型，旧文件入版本库', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
+  const mk = (name: string, bytes: string) => {
+    const f = new FormData()
+    f.append('file', new File([bytes], name, { type: 'application/octet-stream' }))
+    f.append('categoryId', cats[0].id)
+    return app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: f }))
+  }
+  const doc = (await (await mk('替换测试.docx', 'OLD-DOCX-BYTES')).json()).data as { id: string }
+
+  const form = new FormData()
+  form.append('file', new File(['NEW-PPTX-BYTES'], 'replaced.pptx', { type: 'application/octet-stream' }))
+  const res = await app.fetch(new Request(`http://127.0.0.1/api/library/${doc.id}/replace`, { method: 'POST', body: form }))
+  assert.equal(res.status, 200)
+  const d = (await res.json()).data as { id: string; ext: string; name: string; sizeBytes: number }
+  assert.equal(d.ext, 'pptx', '类型应随新文件更新')
+  assert.equal(d.name, '替换测试', '名称等元数据保持不变')
+  assert.equal(d.sizeBytes, 'NEW-PPTX-BYTES'.length)
+
+  // 旧文件本体已进入版本库
+  const vers = (await call('GET', `/api/library/${d.id}/versions`)).json!.data as { items: { label: string; ext: string }[] }
+  assert.equal(vers.items.length, 1)
+  assert.equal(vers.items[0].label, '替换文件')
+  assert.equal(vers.items[0].ext, 'docx')
+
+  // 拒绝不支持的替换类型
+  const bad = new FormData()
+  bad.append('file', new File(['x'], 'evil.exe', { type: 'application/octet-stream' }))
+  const badRes = await app.fetch(new Request(`http://127.0.0.1/api/library/${d.id}/replace`, { method: 'POST', body: bad }))
+  assert.equal(badRes.status, 415)
+
+  await call('DELETE', `/api/library/${d.id}`)
+})
+
 test('安全：拒绝跨站来源的写请求', async () => {
   const res = await call('POST', '/api/todos/lists', { name: 'evil' }, { origin: 'https://evil.example.com' })
   assert.equal(res.status, 403)

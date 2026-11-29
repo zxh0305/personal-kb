@@ -3,6 +3,8 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ChevronLeft,
   ChevronRight,
+  Folder,
+  RefreshCw,
   Trash2,
   Download,
   ExternalLink,
@@ -65,6 +67,37 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   const [childModalFor, setChildModalFor] = useState<string | null>(null)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
   const [pendingDoc, setPendingDoc] = useState<DocumentDto | null>(null)
+  /** 替换文件：待替换的文档 + 隐藏的文件选择框 */
+  const [replacing, setReplacing] = useState<DocumentDto | null>(null)
+  const replaceInputRef = useRef<HTMLInputElement>(null)
+  const replaceMut = useMutation({
+    mutationFn: async ({ id, file }: { id: string; file: File }) => {
+      const form = new FormData()
+      form.append('file', file)
+      return upload<DocumentDto>(`/library/${id}/replace`, form)
+    },
+    onSuccess: (d) => {
+      toast.success(`已替换为 .${d.ext} 文件，旧版本已留档`)
+      invalidate()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+  const onReplacePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+    if (!(ALLOWED_DOC_EXT as readonly string[]).includes(ext)) {
+      toast.error(`不支持的文件类型 .${ext || '?'}，支持 PDF / Word / PPT / Markdown / TXT`)
+      return
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      toast.error(`${file.name}：超过 50MB`)
+      return
+    }
+    if (replacing) replaceMut.mutate({ id: replacing.id, file })
+    setReplacing(null)
+  }
 
   const [debouncedQ, setDebouncedQ] = useState('')
   useEffect(() => {
@@ -493,12 +526,14 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                                 <span className="truncate font-medium text-ink group-hover:text-brand">{d.name}</span>
                                 {d.starred && <Star size={12} className="shrink-0 fill-warn text-warn" />}
                               </div>
-                              <div className="truncate text-[11.5px] text-ink-3">{d.categoryPath}</div>
                             </div>
                           </Link>
                         </td>
                         <td className="px-3 py-2.5">
-                          <span className="tag bg-chip text-ink-2">{d.categoryPath.split(' / ').pop()}</span>
+                          <span className="inline-flex max-w-[150px] items-center gap-1 text-[12px] text-ink-2" title={d.categoryPath}>
+                            <Folder size={12} className="shrink-0 text-ink-3" />
+                            <span className="truncate">{d.categoryPath.split(' / ').pop()}</span>
+                          </span>
                         </td>
                         <td className="px-3 py-2.5 text-right text-[12px] tabular-nums text-ink-2">{fmtBytes(d.sizeBytes)}</td>
                         <td className="px-3 py-2.5 text-[12px] text-ink-3">{fmtTime(d.updatedAt)}</td>
@@ -507,6 +542,10 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                             doc={d}
                             onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
                             onRename={() => setRenaming(d)}
+                            onReplace={() => {
+                              setReplacing(d)
+                              replaceInputRef.current?.click()
+                            }}
                             onDelete={() => setPendingDoc(d)}
                           />
                         </td>
@@ -543,11 +582,18 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                         doc={d}
                         onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
                         onRename={() => setRenaming(d)}
+                        onReplace={() => {
+                          setReplacing(d)
+                          replaceInputRef.current?.click()
+                        }}
                         onDelete={() => setPendingDoc(d)}
                       />
                     </div>
                     <div className="relative z-10 line-clamp-2 text-[13.5px] font-medium group-hover:text-brand">{d.name}</div>
-                    <div className="relative z-10 mt-1 truncate text-[11.5px] text-ink-3">{d.categoryPath}</div>
+                    <div className="relative z-10 mt-1 flex items-center gap-1 text-[11.5px] text-ink-3">
+                      <Folder size={11} className="shrink-0" />
+                      <span className="truncate">{d.categoryPath}</span>
+                    </div>
                     <div className="relative z-10 mt-2.5 flex items-center justify-between text-[11.5px] text-ink-3">
                       <span className="tabular-nums">{fmtBytes(d.sizeBytes)}</span>
                       <span>{fmtTime(d.updatedAt)}</span>
@@ -624,6 +670,16 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
           setRenaming(null)
         }}
       />
+      {/* 替换文件：共用一个隐藏的文件选择框 */}
+      <input
+        ref={replaceInputRef}
+        type="file"
+        className="hidden"
+        accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt"
+        onChange={onReplacePicked}
+        aria-hidden="true"
+        tabIndex={-1}
+      />
     </AppShell>
   )
 }
@@ -689,11 +745,13 @@ function DocMenu({
   doc,
   onStar,
   onRename,
+  onReplace,
   onDelete,
 }: {
   doc: DocumentDto
   onStar: () => void
   onRename: () => void
+  onReplace: () => void
   onDelete: () => void
 }) {
   return (
@@ -722,6 +780,15 @@ function DocMenu({
             }}
           >
             下载
+          </MenuItem>
+          <MenuItem
+            icon={<RefreshCw size={13} />}
+            onClick={() => {
+              close()
+              onReplace()
+            }}
+          >
+            替换文件
           </MenuItem>
           <MenuItem
             icon={<Star size={13} />}

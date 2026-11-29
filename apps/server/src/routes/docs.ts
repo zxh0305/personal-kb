@@ -11,11 +11,12 @@ import {
   type DocCategoryDto,
   type DocCategoryWithCount,
   type DocExt,
+  type DocVersionDto,
   type DocumentDto,
 } from '@zhiji/shared'
 import type { Client } from '@libsql/client'
 import { createReadStream, mkdirSync, statSync, writeFileSync } from 'node:fs'
-import { readFile, unlink, writeFile, mkdir, rename, rm } from 'node:fs/promises'
+import { copyFile, readFile, unlink, writeFile, mkdir, rename, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { execFile, execSync } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -149,6 +150,59 @@ ${dirs}
 export function docRoutes(db: Client, docsDir: string) {
   const app = new Hono()
 
+  /* ---------- 版本历史（编辑 / 替换时自动留档） ---------- */
+
+  const versionsDir = join(dirname(docsDir), 'versions')
+  const MAX_VERSIONS = 20
+
+  function toVersion(row: Record<string, unknown>): DocVersionDto {
+    return {
+      id: String(row.id),
+      docId: String(row.doc_id),
+      ext: String(row.ext) as DocExt,
+      sizeBytes: Number(row.size_bytes),
+      label: String(row.label ?? ''),
+      createdAt: Number(row.created_at),
+    }
+  }
+
+  /** 把文档当前文件留档一份；超出每文档上限时删除最旧的版本 */
+  async function snapshotVersion(docId: string, storageKey: string, label: string): Promise<void> {
+    if (!storageKey || storageKey.includes('/') || storageKey.includes('..')) return
+    const src = join(docsDir, storageKey)
+    if (!existsSync(src)) return
+    const cur = await db.execute('SELECT ext FROM documents WHERE id = ?', [docId])
+    const ext = cur.rows.length ? String(cur.rows[0].ext) : extname(storageKey).slice(1)
+    const vid = newId('ver')
+    const dir = join(versionsDir, docId)
+    await mkdir(dir, { recursive: true })
+    const dest = join(dir, `${vid}.${ext}`)
+    await copyFile(src, dest)
+    await db.execute(
+      'INSERT INTO doc_versions(id, doc_id, ext, size_bytes, label, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [vid, docId, ext, statSync(dest).size, label, Date.now()],
+    )
+    const stale = (
+      await db.execute(
+        'SELECT id, ext FROM doc_versions WHERE doc_id = ? ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?',
+        [docId, MAX_VERSIONS],
+      )
+    ).rows
+    for (const r of stale) {
+      await rm(join(dir, `${String(r.id)}.${String(r.ext)}`), { force: true }).catch(() => {})
+      await db.execute('DELETE FROM doc_versions WHERE id = ?', [String(r.id)])
+    }
+  }
+
+  /** 物理删除文档时（分类级联删除）清掉版本文件与记录 */
+  async function purgeVersions(docId: string): Promise<void> {
+    const rows = (await db.execute('SELECT id, ext FROM doc_versions WHERE doc_id = ?', [docId])).rows
+    for (const r of rows) {
+      await rm(join(versionsDir, docId, `${String(r.id)}.${String(r.ext)}`), { force: true }).catch(() => {})
+    }
+    await db.execute('DELETE FROM doc_versions WHERE doc_id = ?', [docId])
+  }
+
   /* ---------- 分类 ---------- */
 
   app.get('/categories', async (c) => {
@@ -245,13 +299,14 @@ export function docRoutes(db: Client, docsDir: string) {
       )
     ).rows
 
-    // 文档软删除 + 文件本体移除（用户明确要求连带删除）
+    // 文档软删除 + 文件本体移除（用户明确要求连带删除）；版本历史一并物理清理
     for (const d of docs) {
       await db.execute('UPDATE documents SET deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, String(d.id)])
       const key = String(d.storage_key)
       if (key && !key.includes('/') && !key.includes('..')) {
         await unlink(join(docsDir, key)).catch(() => {})
       }
+      await purgeVersions(String(d.id))
     }
     await db.execute(
       `UPDATE doc_categories SET deleted_at = ?, updated_at = ? WHERE id IN (${placeholders})`,
@@ -393,6 +448,81 @@ export function docRoutes(db: Client, docsDir: string) {
     sets.push('updated_at = ?')
     args.push(Date.now(), id)
     await db.execute(`UPDATE documents SET ${sets.join(', ')} WHERE id = ?`, args)
+    const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
+    return ok(c, toDoc(r.rows[0]))
+  })
+
+  /** 编辑正文：仅 md / txt，覆盖保存原文件并更新大小与时间 */
+  const DocContentInput = z.object({
+    content: z.string().max(2_000_000, '内容过长（上限 200 万字符）'),
+  })
+  app.put('/:id/content', async (c) => {
+    const id = c.req.param('id')
+    const r = await db.execute('SELECT ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!r.rows.length) throw notFound('文档')
+    const row = r.rows[0]
+    const ext = String(row.ext)
+    if (!['md', 'txt'].includes(ext)) {
+      throw new ApiError(415, 'UNSUPPORTED_TYPE', `${ext.toUpperCase()} 不支持应用内编辑（会破坏排版）；请在原软件里修改后用「替换文件」更新`)
+    }
+    if (!row.storage_key) {
+      throw new ApiError(404, 'NOT_FOUND', '这是示例数据，未附带文件本体')
+    }
+    const input = parse(DocContentInput, await c.req.json().catch(() => ({})))
+    const bytes = Buffer.from(input.content, 'utf8')
+    if (bytes.length > MAX_UPLOAD_BYTES) {
+      throw new ApiError(413, 'FILE_TOO_LARGE', '内容超过 50MB 上限')
+    }
+    await snapshotVersion(id, String(row.storage_key), '编辑保存')
+    await writeFile(join(docsDir, String(row.storage_key)), bytes)
+    await db.execute('UPDATE documents SET size_bytes = ?, updated_at = ? WHERE id = ?', [
+      bytes.length,
+      Date.now(),
+      id,
+    ])
+    const updated = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
+    return ok(c, toDoc(updated.rows[0]))
+  })
+
+  /**
+   * 替换文件：保留 id / 名称 / 分类等元数据，只换文件本体。
+   * Word / PPT 的可靠修改路径——在原软件里改完，回来替换上传。
+   * 同时作废该文档的高保真渲染缓存。
+   */
+  app.post('/:id/replace', async (c) => {
+    const id = c.req.param('id')
+    const cur = await db.execute('SELECT ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!cur.rows.length) throw notFound('文档')
+
+    const form = await c.req.parseBody()
+    const file = form['file']
+    if (!(file instanceof File)) throw new ApiError(400, 'VALIDATION', '请选择用来替换的文件')
+    const ext = extname(file.name).slice(1).toLowerCase()
+    if (!(ALLOWED_DOC_EXT as readonly string[]).includes(ext)) {
+      throw new ApiError(415, 'UNSUPPORTED_TYPE', `不支持的文件类型 .${ext || '?'}，支持 PDF / Word / PPT / Markdown / TXT`)
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      throw new ApiError(413, 'FILE_TOO_LARGE', `文件超过 50MB 上限（当前 ${(file.size / 1024 / 1024).toFixed(1)}MB）`)
+    }
+    if (file.size === 0) throw new ApiError(400, 'VALIDATION', '文件内容为空')
+
+    const bytes = Buffer.from(await file.arrayBuffer())
+    const extTyped = ext as DocExt
+    const oldKey = String(cur.rows[0].storage_key ?? '')
+    const newKey = `${id}.${extTyped}`
+    // 先留档旧文件再覆盖（同扩展名时旧内容会被 writeFile 覆盖，顺序不能反）
+    await snapshotVersion(id, oldKey, '替换文件')
+    await writeFile(join(docsDir, newKey), bytes)
+    if (oldKey && oldKey !== newKey && !oldKey.includes('/') && !oldKey.includes('..')) {
+      await unlink(join(docsDir, oldKey)).catch(() => {})
+    }
+    await rm(join(dirname(docsDir), 'preview', `${id}.pdf`), { force: true }).catch(() => {})
+
+    const pageCount = extTyped === 'pdf' ? countPdfPages(bytes) : null
+    await db.execute(
+      'UPDATE documents SET ext = ?, mime = ?, storage_key = ?, size_bytes = ?, page_count = ?, updated_at = ? WHERE id = ?',
+      [extTyped, MIME[extTyped], newKey, bytes.length, pageCount, Date.now(), id],
+    )
     const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
     return ok(c, toDoc(r.rows[0]))
   })
@@ -573,6 +703,81 @@ export function docRoutes(db: Client, docsDir: string) {
     } catch {
       throw new ApiError(404, 'NOT_FOUND', '文件本体不存在，可能已被移动或删除')
     }
+  })
+
+  /* ---------- 版本历史接口 ---------- */
+
+  app.get('/:id/versions', async (c) => {
+    const id = c.req.param('id')
+    const doc = await db.execute('SELECT id FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!doc.rows.length) throw notFound('文档')
+    const rows = await db.execute(
+      'SELECT id, doc_id, ext, size_bytes, label, created_at FROM doc_versions WHERE doc_id = ? ORDER BY created_at DESC LIMIT 100',
+      [id],
+    )
+    return ok(c, { items: rows.rows.map(toVersion) })
+  })
+
+  /** 版本文件本体：?download=1 下载，否则 inline（md/txt 可直接当文本读） */
+  app.get('/:id/versions/:vid/file', async (c) => {
+    const { id, vid } = c.req.param()
+    const r = await db.execute('SELECT ext, size_bytes, created_at FROM doc_versions WHERE id = ? AND doc_id = ?', [vid, id])
+    if (!r.rows.length) throw notFound('版本')
+    const row = r.rows[0]
+    const ext = String(row.ext)
+    const full = join(versionsDir, id, `${vid}.${ext}`)
+    if (!existsSync(full)) {
+      throw new ApiError(404, 'NOT_FOUND', '版本文件不存在，可能已被清理')
+    }
+    const size = statSync(full).size
+    const name = `版本-${new Date(Number(row.created_at)).toISOString().slice(0, 10)}.${ext}`
+    const disposition =
+      c.req.query('download') === '1'
+        ? `attachment; filename*=UTF-8''${encodeURIComponent(name)}`
+        : `inline; filename*=UTF-8''${encodeURIComponent(name)}`
+    const body = Readable.toWeb(createReadStream(full)) as unknown as ReadableStream
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'content-type': MIME[ext as DocExt] ?? 'application/octet-stream',
+        'content-length': String(size),
+        'content-disposition': disposition,
+        'cache-control': 'private, max-age=3600',
+        'x-content-type-options': 'nosniff',
+      },
+    })
+  })
+
+  /** 恢复版本：先把当前文件留档（恢复前备份），再把版本内容写回主文件 */
+  app.post('/:id/versions/:vid/restore', async (c) => {
+    const { id, vid } = c.req.param()
+    const cur = await db.execute('SELECT ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!cur.rows.length) throw notFound('文档')
+    const v = await db.execute('SELECT ext, created_at FROM doc_versions WHERE id = ? AND doc_id = ?', [vid, id])
+    if (!v.rows.length) throw notFound('版本')
+    const versionExt = String(v.rows[0].ext)
+    const src = join(versionsDir, id, `${vid}.${versionExt}`)
+    if (!existsSync(src)) {
+      throw new ApiError(404, 'NOT_FOUND', '版本文件不存在，可能已被清理')
+    }
+
+    const oldKey = String(cur.rows[0].storage_key ?? '')
+    await snapshotVersion(id, oldKey, '恢复前备份')
+    const bytes = await readFile(src)
+    const newKey = `${id}.${versionExt}`
+    await writeFile(join(docsDir, newKey), bytes)
+    if (oldKey && oldKey !== newKey && !oldKey.includes('/') && !oldKey.includes('..')) {
+      await unlink(join(docsDir, oldKey)).catch(() => {})
+    }
+    await rm(join(dirname(docsDir), 'preview', `${id}.pdf`), { force: true }).catch(() => {})
+
+    const pageCount = versionExt === 'pdf' ? countPdfPages(bytes) : null
+    await db.execute(
+      'UPDATE documents SET ext = ?, mime = ?, storage_key = ?, size_bytes = ?, page_count = ?, updated_at = ? WHERE id = ?',
+      [versionExt, MIME[versionExt as DocExt], newKey, bytes.length, pageCount, Date.now(), id],
+    )
+    const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
+    return ok(c, toDoc(r.rows[0]))
   })
 
   app.delete('/:id', async (c) => {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowUpRight,
   ChevronLeft,
@@ -7,16 +7,23 @@ import {
   Download,
   FileQuestion,
   Highlighter,
+  History,
   Minus,
+  PenLine,
+  Play,
   Plus,
+  RefreshCw,
   Star,
+  X,
 } from 'lucide-react'
-import type { DocumentDto } from '@zhiji/shared'
+import type { DocVersionDto, DocumentDto } from '@zhiji/shared'
 import { AppShell } from '@/components/AppShell'
 import { ErrorBlock, LoadingBlock } from '@/components/States'
+import { Modal } from '@/components/Modal'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FileIcon } from '@/components/FileIcon'
 import { useToast } from '@/components/Toast'
-import { api } from '@/lib/api'
+import { api, upload } from '@/lib/api'
 import { fmtBytes, fmtTime, fmtSizeLong } from '@/lib/format'
 import { renderMarkdown } from '@/lib/markdown'
 import { parsePptx, revokeMedia, type PptxSlide, type PptxEl } from '@/lib/pptx'
@@ -76,6 +83,59 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
   const d = doc.data
   const cats = d ? d.categoryPath.split(' / ') : []
 
+  /* 替换文件：保留元数据，只换文件本体（Word / PPT 在原软件里改完后换回来） */
+  const replaceInputRef = useRef<HTMLInputElement>(null)
+  const replaceMut = useMutation({
+    mutationFn: async (file: File) => {
+      if (!doc.data) throw new Error('文档未加载')
+      const form = new FormData()
+      form.append('file', file)
+      return upload<DocumentDto>(`/library/${doc.data.id}/replace`, form)
+    },
+    onSuccess: () => {
+      toast.success('文件已替换，旧版本已留档')
+      invalidate()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+  const onReplacePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (file) replaceMut.mutate(file)
+  }
+
+  /* 历史版本 */
+  const versions = useQuery({
+    queryKey: ['doc-versions', id],
+    queryFn: () => api.get<{ items: DocVersionDto[] }>(`/library/${id}/versions`),
+    enabled: !!doc.data,
+  })
+  const [restoreVer, setRestoreVer] = useState<DocVersionDto | null>(null)
+  const [viewVer, setViewVer] = useState<{ label: string; text: string } | null>(null)
+  const restoreVerMut = useMutation({
+    mutationFn: (vid: string) => api.post<DocumentDto>(`/library/${doc.data!.id}/versions/${vid}/restore`),
+    onSuccess: () => {
+      toast.success('已恢复到所选版本（当前内容已留档为「恢复前备份」）')
+      setRestoreVer(null)
+      invalidate()
+    },
+    onError: (e: Error) => {
+      toast.error(e.message)
+      setRestoreVer(null)
+    },
+  })
+  const viewVersion = async (v: DocVersionDto) => {
+    if (!doc.data) return
+    try {
+      const res = await fetch(`/api/library/${doc.data.id}/versions/${v.id}/file`)
+      if (!res.ok) throw new Error(`读取失败（${res.status}）`)
+      setViewVer({ label: `${v.label} · ${fmtTime(v.createdAt)}`, text: await res.text() })
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+  const isTextExt = (ext: string) => ext === 'md' || ext === 'txt'
+
   return (
     <AppShell
       active="library"
@@ -86,7 +146,6 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
             <span className="min-w-0">
               <span className="block truncate">{d.name}</span>
               <span className="mt-1 flex flex-wrap items-center gap-2.5 text-[12px] font-normal text-ink-3">
-                <span className="tag bg-chip text-ink-2">{d.categoryPath}</span>
                 <span className="tabular-nums">{fmtBytes(d.sizeBytes)}</span>
                 {d.pageCount ? <span>共 {d.pageCount} 页</span> : null}
                 <span>更新于 {fmtTime(d.updatedAt)}</span>
@@ -115,6 +174,13 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
       actions={
         d ? (
           <>
+            <button
+              className="btn btn-ghost"
+              onClick={() => replaceInputRef.current?.click()}
+              disabled={replaceMut.isPending}
+            >
+              <RefreshCw size={14} /> {replaceMut.isPending ? '替换中…' : '替换文件'}
+            </button>
             <button className="btn btn-ghost" onClick={() => setDownload(d)}>
               <Download size={14} /> 下载
             </button>
@@ -128,6 +194,16 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
         ) : undefined
       }
     >
+      {/* 替换文件的隐藏文件选择框 */}
+      <input
+        ref={replaceInputRef}
+        type="file"
+        className="hidden"
+        accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt"
+        onChange={onReplacePicked}
+        aria-hidden="true"
+        tabIndex={-1}
+      />
       {doc.isLoading && (
         <div className="grid gap-5 lg:grid-cols-[1fr_280px]">
           <div className="card">
@@ -206,9 +282,63 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
                 )}
               </div>
             </div>
+
+            <div className="card p-4">
+              <h3 className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold">
+                <History size={13} className="text-ink-3" /> 历史版本
+              </h3>
+              <div className="flex flex-col">
+                {(versions.data?.items ?? []).map((v) => (
+                  <div key={v.id} className="flex items-center gap-2 border-b border-dashed border-line py-2 text-[12.5px] last:border-0">
+                    <span className="shrink-0 rounded bg-chip px-1.5 py-0.5 text-[10.5px] text-ink-2">{v.label || '留档'}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{fmtTime(v.createdAt)}</span>
+                      <span className="text-[10.5px] text-ink-3">
+                        {v.ext.toUpperCase()} · {fmtBytes(v.sizeBytes)}
+                      </span>
+                    </span>
+                    {isTextExt(v.ext) && (
+                      <button className="shrink-0 text-[11.5px] text-ink-3 hover:text-brand" onClick={() => void viewVersion(v)}>
+                        查看
+                      </button>
+                    )}
+                    <a
+                      className="shrink-0 text-[11.5px] text-ink-3 hover:text-brand"
+                      href={`/api/library/${d.id}/versions/${v.id}/file?download=1`}
+                    >
+                      下载
+                    </a>
+                    <button className="shrink-0 text-[11.5px] text-ink-3 hover:text-brand" onClick={() => setRestoreVer(v)}>
+                      恢复
+                    </button>
+                  </div>
+                ))}
+                {versions.data && versions.data.items.length === 0 && (
+                  <p className="py-2 text-[12px] leading-relaxed text-ink-3">
+                    还没有历史版本——编辑保存或替换文件时自动留档旧文件（每文档最多 20 份）。
+                  </p>
+                )}
+                {versions.isLoading && <p className="py-2 text-[12px] text-ink-3">加载中…</p>}
+              </div>
+            </div>
           </aside>
         </div>
       )}
+
+      <ConfirmDialog
+        open={restoreVer != null}
+        title="恢复此版本？"
+        message={`将把「${restoreVer ? fmtTime(restoreVer.createdAt) : ''}」的 ${restoreVer?.ext.toUpperCase() ?? ''} 版本恢复为当前文件；现在的内容会先留档为「恢复前备份」。`}
+        confirmLabel="恢复"
+        busy={restoreVerMut.isPending}
+        onCancel={() => setRestoreVer(null)}
+        onConfirm={() => restoreVer && restoreVerMut.mutate(restoreVer.id)}
+      />
+      <Modal open={viewVer != null} title={viewVer ? `版本内容 · ${viewVer.label}` : ''} onClose={() => setViewVer(null)} width={720}>
+        <pre className="scrollbar-thin max-h-[50vh] overflow-auto whitespace-pre-wrap rounded-lg bg-sunken p-4 font-mono text-[12.5px] leading-[1.8] text-ink">
+          {viewVer?.text}
+        </pre>
+      </Modal>
     </AppShell>
   )
 }
@@ -325,6 +455,7 @@ function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number
   const [pages, setPages] = useState<number>(pageCountHint ?? 0)
   const [scale, setScale] = useState(1)
   const [rendering, setRendering] = useState(true)
+  const [present, setPresent] = useState(false)
   const pdfRef = useRef<{ getPage: (n: number) => Promise<any>; numPages: number } | null>(null)
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null)
 
@@ -406,6 +537,12 @@ function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number
         <button className="rounded p-1 hover:bg-raise hover:text-brand disabled:opacity-40" onClick={() => setScale((s) => Math.min(2.5, +(s + 0.15).toFixed(2)))} disabled={scale >= 2.5} aria-label="放大">
           <Plus size={13} />
         </button>
+        <button
+          className="flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[12px] text-ink-2 transition-colors hover:border-brand hover:text-brand"
+          onClick={() => setPresent(true)}
+        >
+          <Play size={12} /> 播放
+        </button>
         <div className="ml-auto flex items-center gap-3 text-ink-3">
           <button className="flex items-center gap-1 hover:text-brand disabled:opacity-40" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>
             <ChevronLeft size={13} /> 上一页
@@ -422,6 +559,9 @@ function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number
         {rendering && !pages && <div className="self-center text-[12.5px] text-ink-3">正在加载 PDF…</div>}
         <canvas ref={canvasRef} className={`rounded bg-card shadow-pop transition-opacity ${rendering ? 'opacity-60' : 'opacity-100'}`} />
       </div>
+      {present && (
+        <PdfPresent pdf={pdfRef.current} page={page} setPage={setPage} pages={pages} onClose={() => setPresent(false)} />
+      )}
     </div>
   )
 }
@@ -476,11 +616,256 @@ function sanitizeDocx(html: string): string {
 
 /* ---------- PPTX：纯 JS 版式渲染（形状/文本/图片/表格，无外部依赖） ---------- */
 
+/** 单页幻灯片画布：按给定像素宽把形状元素绝对定位还原（阅读视图与放映共用） */
+function SlideCanvas({ slide, width, className }: { slide: PptxSlide; width: number; className?: string }) {
+  const scale = width / slide.w
+  const ptToPx = width / (slide.w / 12_700)
+
+  const renderEl = (el: PptxEl, i: number) => {
+    const style: React.CSSProperties = {
+      position: 'absolute',
+      left: el.x * scale,
+      top: el.y * scale,
+      width: el.w * scale,
+      height: el.h * scale,
+    }
+    if (el.kind === 'image') {
+      return <img key={i} src={el.src} style={style} className="object-contain" alt="" />
+    }
+    if (el.kind === 'table') {
+      return (
+        <div key={i} style={{ ...style, overflow: 'hidden' }}>
+          <table className="w-full h-full border-collapse" style={{ fontSize: Math.max(9, 14 * ptToPx / 0.75 * 0.75) }}>
+            <tbody>
+              {el.rows.map((row, ri) => (
+                <tr key={ri}>
+                  {row.map((cell, ci) => (
+                    <td key={ci} className={`border border-[#b9c0cc] px-1.5 py-1 align-middle ${ri === 0 && el.header ? 'bg-chip font-semibold' : ''}`}>
+                      {cell}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+    }
+    // 文本形状
+    const justify = el.anchor === 'ctr' ? 'center' : el.anchor === 'b' ? 'flex-end' : 'flex-start'
+    return (
+      <div
+        key={i}
+        style={{
+          ...style,
+          background: el.fill ?? undefined,
+          padding: `${45720 * scale}px ${91440 * scale}px`,
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: justify,
+          overflow: 'hidden',
+          borderRadius: 2,
+        }}
+      >
+        {el.paras.map((para, pi) => {
+          const indent = para.lvl * 0.6
+          return (
+            <div
+              key={pi}
+              style={{
+                fontSize: Math.max(9, (para.runs[0]?.sizePt ?? 14) * ptToPx),
+                fontWeight: para.runs[0]?.bold ? 650 : undefined,
+                color: para.runs[0]?.color ?? undefined,
+                textAlign: para.algn === 'ctr' ? 'center' : para.algn === 'r' ? 'right' : 'left',
+                marginLeft: indent + 'em',
+                lineHeight: 1.35,
+                whiteSpace: 'pre-wrap',
+              }}
+            >
+              {para.bullet ? `${para.bullet} ` : ''}
+              {para.runs.map((r, ri) => (
+                <span key={ri} style={{ fontWeight: r.bold ? 650 : undefined, color: r.color ?? undefined, fontSize: r.sizePt ? r.sizePt * ptToPx : undefined }}>
+                  {r.text}
+                </span>
+              ))}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  return (
+    <div className={`relative overflow-hidden bg-white ${className ?? ''}`} style={{ width, height: slide.h * scale }}>
+      {slide.els.map(renderEl)}
+    </div>
+  )
+}
+
+/* ---------- 放映模式：PPT 版式与 PDF 共用外壳 ---------- */
+
+function useViewport() {
+  const [vp, setVp] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }))
+  useEffect(() => {
+    const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight })
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  return vp
+}
+
+/** 放映键盘：←/→/空格 翻页，Home/End 跳转，Esc 退出；放映期间锁定页面滚动 */
+function usePresentKeys(count: number, setIdx: React.Dispatch<React.SetStateAction<number>>, onClose: () => void) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      } else if (['ArrowRight', 'PageDown', ' ', 'Enter'].includes(e.key)) {
+        e.preventDefault()
+        setIdx((i) => Math.min(count - 1, i + 1))
+      } else if (['ArrowLeft', 'PageUp', 'Backspace'].includes(e.key)) {
+        e.preventDefault()
+        setIdx((i) => Math.max(0, i - 1))
+      } else if (e.key === 'Home') {
+        e.preventDefault()
+        setIdx(() => 0)
+      } else if (e.key === 'End') {
+        e.preventDefault()
+        setIdx(() => count - 1)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prev
+    }
+  }, [count, onClose, setIdx])
+}
+
+/** 全屏放映外壳：黑底、左右半屏点击翻页、底部页码与操作提示 */
+function PresentShell({
+  idx,
+  total,
+  onIdx,
+  onClose,
+  children,
+}: {
+  idx: number
+  total: number
+  onIdx: (updater: (i: number) => number) => void
+  onClose: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <div
+      data-present-shell=""
+      className="fixed inset-0 z-[200] flex flex-col bg-[#0b0e14]"
+      onClick={(e) => {
+        if (e.clientX > window.innerWidth / 2) onIdx((i) => Math.min(total - 1, i + 1))
+        else onIdx((i) => Math.max(0, i - 1))
+      }}
+    >
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">{children}</div>
+      <div className="pointer-events-none flex items-center justify-between px-5 pb-3 text-[12px] text-white/45">
+        <span>← → / 空格 翻页 · 点击左右半屏翻页 · Esc 退出</span>
+        <span className="tabular-nums">
+          {idx + 1} / {total}
+        </span>
+      </div>
+      <button
+        onClick={(e) => {
+          e.stopPropagation()
+          onClose()
+        }}
+        className="absolute right-4 top-4 rounded-lg bg-white/10 p-2 text-white/70 transition-colors hover:bg-white/20 hover:text-white"
+        aria-label="退出放映"
+      >
+        <X size={16} />
+      </button>
+    </div>
+  )
+}
+
+function PptxPresent({ slides, start, onClose }: { slides: PptxSlide[]; start: number; onClose: (finalIdx: number) => void }) {
+  const [idx, setIdx] = useState(start)
+  const vp = useViewport()
+  usePresentKeys(slides.length, setIdx, () => onClose(idx))
+  const slide = slides[Math.min(idx, slides.length - 1)]
+  const width = Math.min(vp.w * 0.94, vp.h * 0.88 * (slide.w / slide.h))
+  return (
+    <PresentShell idx={idx} total={slides.length} onIdx={setIdx} onClose={() => onClose(idx)}>
+      <SlideCanvas slide={slide} width={width} className="rounded-lg shadow-[0_20px_80px_rgb(0_0_0/0.55)]" />
+    </PresentShell>
+  )
+}
+
+function PdfPresent({
+  pdf,
+  page,
+  setPage,
+  pages,
+  onClose,
+}: {
+  pdf: { getPage: (n: number) => Promise<any> } | null
+  page: number
+  setPage: React.Dispatch<React.SetStateAction<number>>
+  pages: number
+  onClose: () => void
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const vp = useViewport()
+  usePresentKeys(pages || 1, setPage, onClose)
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      if (!pdf) return
+      const canvas = canvasRef.current
+      if (!canvas) return
+      try {
+        const p = await pdf.getPage(Math.min(page, pages || 1))
+        const base = p.getViewport({ scale: 1 })
+        const fit = Math.min(vp.w / base.width, (vp.h * 0.92) / base.height)
+        const viewport = p.getViewport({ scale: fit })
+        const dpr = Math.min(2, window.devicePixelRatio || 1)
+        canvas.width = Math.floor(viewport.width * dpr)
+        canvas.height = Math.floor(viewport.height * dpr)
+        canvas.style.width = `${Math.floor(viewport.width)}px`
+        canvas.style.height = `${Math.floor(viewport.height)}px`
+        const ctx = canvas.getContext('2d')!
+        const task = p.render({ canvasContext: ctx, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined })
+        await task.promise
+        if (cancelled) return
+      } catch {
+        /* 渲染被取消属于正常流程 */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [pdf, page, vp, pages])
+
+  return (
+    <PresentShell
+      idx={pages ? page - 1 : 0}
+      total={pages || 1}
+      onIdx={(updater) => setPage((p) => Math.min(Math.max(1, pages || 1), Math.max(1, updater(p - 1) + 1)))}
+      onClose={onClose}
+    >
+      <canvas ref={canvasRef} className="shadow-[0_20px_80px_rgb(0_0_0/0.55)]" />
+    </PresentShell>
+  )
+}
+
 function PptxViewer({ doc }: { doc: DocumentDto }) {
   const [slides, setSlides] = useState<PptxSlide[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [active, setActive] = useState(0)
   const [mode, setMode] = useState<'slide' | 'outline'>('slide')
+  const [present, setPresent] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(880)
   const mediaRef = useRef<string[]>([])
@@ -529,83 +914,6 @@ function PptxViewer({ doc }: { doc: DocumentDto }) {
   }
 
   const slide = slides[active] ?? slides[0]
-  const scale = width / slide.w
-  const ptToPx = width / (slide.w / 12_700)
-
-  const renderEl = (el: PptxEl, i: number) => {
-    const style: React.CSSProperties = {
-      position: 'absolute',
-      left: el.x * scale,
-      top: el.y * scale,
-      width: el.w * scale,
-      height: el.h * scale,
-    }
-    if (el.kind === 'image') {
-      return <img key={i} src={el.src} style={style} className="object-contain" alt="" />
-    }
-    if (el.kind === 'table') {
-      return (
-        <div key={i} style={{ ...style, overflow: 'hidden' }}>
-          <table className="w-full h-full border-collapse" style={{ fontSize: Math.max(9, 14 * ptToPx / 0.75 * 0.75) }}>
-            <tbody>
-              {el.rows.map((row, ri) => (
-                <tr key={ri}>
-                  {row.map((cell, ci) => (
-                    <td key={ci} className={`border border-[#b9c0cc] px-1.5 py-1 align-middle ${ri === 0 && el.header ? 'bg-chip font-semibold' : ''}`}>
-                      {cell}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )
-    }
-    // 文本形状
-    const justify = el.anchor === 'ctr' ? 'center' : el.anchor === 'b' ? 'flex-end' : 'flex-start'
-    const pad = 91440 * scale * 0.5
-    return (
-      <div
-        key={i}
-        style={{
-          ...style,
-          background: el.fill ?? undefined,
-          padding: `${45720 * scale}px ${91440 * scale}px`,
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: justify,
-          overflow: 'hidden',
-          borderRadius: 2,
-        }}
-      >
-        {el.paras.map((para, pi) => {
-          const indent = para.lvl * 0.6
-          return (
-            <div
-              key={pi}
-              style={{
-                fontSize: Math.max(9, (para.runs[0]?.sizePt ?? 14) * ptToPx),
-                fontWeight: para.runs[0]?.bold ? 650 : undefined,
-                color: para.runs[0]?.color ?? undefined,
-                textAlign: para.algn === 'ctr' ? 'center' : para.algn === 'r' ? 'right' : 'left',
-                marginLeft: indent + 'em',
-                lineHeight: 1.35,
-                whiteSpace: 'pre-wrap',
-              }}
-            >
-              {para.bullet ? `${para.bullet} ` : ''}
-              {para.runs.map((r, ri) => (
-                <span key={ri} style={{ fontWeight: r.bold ? 650 : undefined, color: r.color ?? undefined, fontSize: r.sizePt ? r.sizePt * ptToPx : undefined }}>
-                  {r.text}
-                </span>
-              ))}
-            </div>
-          )
-        })}
-      </div>
-    )
-  }
 
   return (
     <div className="card overflow-hidden" ref={wrapRef}>
@@ -619,6 +927,12 @@ function PptxViewer({ doc }: { doc: DocumentDto }) {
             大纲
           </button>
         </div>
+        <button
+          className="flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[12px] text-ink-2 transition-colors hover:border-brand hover:text-brand"
+          onClick={() => setPresent(true)}
+        >
+          <Play size={12} /> 播放演示
+        </button>
         <span className="ml-auto tabular-nums text-ink-3">
           <b className="text-ink">{active + 1}</b> / {slides.length}
         </span>
@@ -653,12 +967,11 @@ function PptxViewer({ doc }: { doc: DocumentDto }) {
           </div>
           {/* 画布 */}
           <div>
-            <div
-              className="relative mx-auto w-full overflow-hidden rounded-xl border border-line bg-white shadow-[0_6px_24px_rgb(20_30_50/0.12)]"
-              style={{ height: slide.h * scale }}
-            >
-              {slide.els.map(renderEl)}
-            </div>
+            <SlideCanvas
+              slide={slide}
+              width={width}
+              className="mx-auto rounded-xl border border-line shadow-[0_6px_24px_rgb(20_30_50/0.12)]"
+            />
             <p className="mt-2 text-center text-[11.5px] text-ink-3">
               由内置渲染器按原始版式还原 · 图表等复杂对象建议下载后用 PowerPoint / Keynote 打开
             </p>
@@ -694,6 +1007,17 @@ function PptxViewer({ doc }: { doc: DocumentDto }) {
           </div>
         </div>
       )}
+
+      {present && (
+        <PptxPresent
+          slides={slides}
+          start={active}
+          onClose={(i) => {
+            setActive(i)
+            setPresent(false)
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -707,13 +1031,22 @@ function decodeXml(s: string): string {
     .replace(/&amp;/g, '&')
 }
 
-/* ---------- Markdown / TXT ---------- */
+/* ---------- Markdown / TXT：阅读 + 应用内编辑 ---------- */
 
 function TextViewer({ doc }: { doc: DocumentDto }) {
+  const toast = useToast()
+  const invalidate = useInvalidate()
   const [text, setText] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const bodyRef = useRef<HTMLDivElement>(null)
+  // 编辑态
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const [showPreview, setShowPreview] = useState(true)
 
   useEffect(() => {
     api
@@ -723,7 +1056,7 @@ function TextViewer({ doc }: { doc: DocumentDto }) {
   }, [doc.id])
 
   const isMd = doc.ext === 'md'
-  const html = useMemo(() => {
+  const readHtml = useMemo(() => {
     if (text === null) return ''
     if (!isMd) {
       const lines = text.split('\n').map((l) => escapeHtml(l)).join('\n')
@@ -732,16 +1065,19 @@ function TextViewer({ doc }: { doc: DocumentDto }) {
     return renderMarkdown(prepareMarkdown(text))
   }, [text, isMd])
 
+  /** 编辑器右侧实时预览（仅 md） */
+  const draftHtml = useMemo(() => (isMd ? renderMarkdown(prepareMarkdown(draft)) : ''), [draft, isMd])
+
   // 文内搜索：基于 React 数据做高亮（先按纯文本切分，再交给渲染器），
   // 不再直接改写 dangerouslySetInnerHTML 的 DOM——那样 React 重渲染会以 HTML 为准覆盖掉高亮。
   const highlighted = useMemo(() => {
     const q = query.trim()
-    if (!q) return html
+    if (!q) return readHtml
     const esc = (x: string) => x.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
     const re = new RegExp(`(${esc(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi')
     // 只对渲染后的段落/列表/表格文字做替换，跳过标签本身
-    return html.replace(/>([^<]+)</g, (_m, text: string) => `>${text.replace(re, '<mark class="zj-hl">$1</mark>')}<`)
-  }, [html, query])
+    return readHtml.replace(/>([^<]+)</g, (_m, t: string) => `>${t.replace(re, '<mark class="zj-hl">$1</mark>')}<`)
+  }, [readHtml, query])
 
   // 有命中时滚动到第一处
   useEffect(() => {
@@ -751,6 +1087,29 @@ function TextViewer({ doc }: { doc: DocumentDto }) {
     }, 60)
     return () => clearTimeout(t)
   }, [highlighted, query])
+
+  const startEdit = () => {
+    setDraft(text ?? '')
+    setDirty(false)
+    setEditing(true)
+  }
+
+  const save = async () => {
+    if (saving || !dirty) return
+    setSaving(true)
+    try {
+      await api.put<DocumentDto>(`/library/${doc.id}/content`, { content: draft })
+      setText(draft)
+      setEditing(false)
+      setDirty(false)
+      toast.success('已保存（旧内容已留档为历史版本）')
+      invalidate()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
 
   if (error) return <Unavailable message={error} />
   if (text === null)
@@ -768,6 +1127,74 @@ function TextViewer({ doc }: { doc: DocumentDto }) {
     })
     .filter(Boolean) as TocItem[]
 
+  if (editing) {
+    return (
+      <div className="card overflow-hidden">
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-3.5 py-2">
+          <PenLine size={13} className="text-brand" />
+          <span className="text-[12.5px] font-medium text-brand">编辑中</span>
+          {dirty && <span className="h-1.5 w-1.5 rounded-full bg-warn" title="有未保存的修改" />}
+          <span className="text-[11.5px] text-ink-3">{draft.length} 字符</span>
+          {isMd && (
+            <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-ink-2">
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 accent-[#3f7dfb]"
+                checked={showPreview}
+                onChange={(e) => setShowPreview(e.target.checked)}
+              />
+              实时预览
+            </label>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            <kbd className="hidden rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 sm:block">⌘S 保存</kbd>
+            <button className="btn btn-ghost !py-1 !text-[12px]" onClick={() => (dirty ? setDiscardOpen(true) : setEditing(false))}>
+              取消
+            </button>
+            <button className="btn btn-primary !py-1 !text-[12px]" disabled={!dirty || saving} onClick={() => void save()}>
+              {saving ? '保存中…' : '保存'}
+            </button>
+          </div>
+        </div>
+        <div className={`grid ${isMd && showPreview ? 'lg:grid-cols-2 lg:divide-x lg:divide-line' : ''}`}>
+          <textarea
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              setDirty(true)
+            }}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                e.preventDefault()
+                void save()
+              }
+            }}
+            spellCheck={false}
+            placeholder="开始输入…"
+            className="scrollbar-thin min-h-[560px] w-full resize-y bg-transparent p-8 font-mono text-[13.5px] leading-[1.8] text-ink outline-none placeholder:text-ink-3"
+            aria-label="编辑文档内容"
+          />
+          {isMd && showPreview && (
+            <div className="scrollbar-thin min-h-[560px] overflow-auto bg-sunken/50 p-8">
+              <div className="md-body mx-auto max-w-[720px] text-[13.5px] leading-[1.85] text-ink" dangerouslySetInnerHTML={{ __html: draftHtml }} />
+            </div>
+          )}
+        </div>
+        <ConfirmDialog
+          open={discardOpen}
+          title="放弃修改？"
+          message="有未保存的修改，退出后将丢失。"
+          onCancel={() => setDiscardOpen(false)}
+          onConfirm={() => {
+            setDiscardOpen(false)
+            setEditing(false)
+            setDirty(false)
+          }}
+        />
+      </div>
+    )
+  }
+
   return (
     <div className="card overflow-hidden">
       <div className="flex items-center gap-2 border-b border-line px-3.5 py-2">
@@ -781,6 +1208,12 @@ function TextViewer({ doc }: { doc: DocumentDto }) {
         <span className="text-[11.5px] text-ink-3">
           {query.trim() ? `${(highlighted.match(/<mark/g) ?? []).length} 处命中` : `${text.length} 字符`}
         </span>
+        <button
+          className="flex shrink-0 items-center gap-1 rounded-md border border-line px-2 py-1 text-[11.5px] text-ink-2 transition-colors hover:border-brand hover:text-brand"
+          onClick={startEdit}
+        >
+          <PenLine size={12} /> 编辑
+        </button>
       </div>
       {toc.length > 1 && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line bg-sunken px-4 py-2">

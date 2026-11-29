@@ -241,6 +241,17 @@ export const DocListQuery = PagedQuery.extend({
 })
 export type DocListQuery = z.infer<typeof DocListQuery>
 
+/** 文档历史版本：编辑 / 替换时自动留档旧文件 */
+export interface DocVersionDto {
+  id: string
+  docId: string
+  ext: DocExt
+  sizeBytes: number
+  /** 留档来源：编辑保存 / 替换文件 / 恢复前备份 */
+  label: string
+  createdAt: Millis
+}
+
 /* ---------- 统计 / 首页 ---------- */
 
 export interface Counts {
