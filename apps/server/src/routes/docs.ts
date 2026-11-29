@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { z } from 'zod'
 import {
   ALLOWED_DOC_EXT,
   DocCategoryInput,
@@ -14,7 +15,7 @@ import {
 } from '@zhiji/shared'
 import type { Client } from '@libsql/client'
 import { createReadStream, statSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { ApiError, conflict, notFound, ok } from '../lib/errors.ts'
@@ -157,21 +158,39 @@ export function docRoutes(db: Client, docsDir: string) {
     return ok(c, toCategory(r.rows[0]))
   })
 
-  /** 删除分类：子分类上移为顶级；该分类下的文档移动到默认分类（避免文档丢失） */
+  /** 删除分类（连带）：子分类一并删除，下面的文档全部删除且文件从磁盘移除 */
   app.delete('/categories/:id', async (c) => {
     const id = c.req.param('id')
-    const cur = await db.execute('SELECT id FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [id])
+    const cur = await db.execute('SELECT id, name FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [id])
     if (!cur.rows.length) throw notFound('分类')
-    const fallback = await ensureDefaultCategoryExcluding(db, id)
     const now = Date.now()
-    await liftChildren(db, 'doc_categories', id)
-    await db.execute('UPDATE documents SET category_id = ?, updated_at = ? WHERE category_id = ? AND deleted_at IS NULL', [
-      fallback,
-      now,
-      id,
-    ])
-    await db.execute('UPDATE doc_categories SET deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id])
-    return ok(c, { deleted: true, movedTo: fallback })
+
+    // 受影响范围：本分类 + 直接子分类 + 这些分类下的全部文档
+    const childIds = (
+      await db.execute('SELECT id FROM doc_categories WHERE parent_id = ? AND deleted_at IS NULL', [id])
+    ).rows.map((r) => String(r.id))
+    const allCatIds = [id, ...childIds]
+    const placeholders = allCatIds.map(() => '?').join(', ')
+    const docs = (
+      await db.execute(
+        `SELECT id, storage_key FROM documents WHERE deleted_at IS NULL AND category_id IN (${placeholders})`,
+        allCatIds,
+      )
+    ).rows
+
+    // 文档软删除 + 文件本体移除（用户明确要求连带删除）
+    for (const d of docs) {
+      await db.execute('UPDATE documents SET deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, String(d.id)])
+      const key = String(d.storage_key)
+      if (key && !key.includes('/') && !key.includes('..')) {
+        await unlink(join(docsDir, key)).catch(() => {})
+      }
+    }
+    await db.execute(
+      `UPDATE doc_categories SET deleted_at = ?, updated_at = ? WHERE id IN (${placeholders})`,
+      [now, now, ...allCatIds],
+    )
+    return ok(c, { deleted: true, removedDocs: docs.length, removedCategories: allCatIds.length })
   })
 
   /* ---------- 存储 ---------- */
@@ -309,6 +328,42 @@ export function docRoutes(db: Client, docsDir: string) {
     await db.execute(`UPDATE documents SET ${sets.join(', ')} WHERE id = ?`, args)
     const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
     return ok(c, toDoc(r.rows[0]))
+  })
+
+  /** 批量删除（软删除，可撤销） */
+  app.post('/bulk-delete', async (c) => {
+    const { ids } = parse(z.object({ ids: z.array(z.string().min(1)).min(1).max(200) }), await c.req.json().catch(() => ({})))
+    const now = Date.now()
+    let deleted = 0
+    const undoable: string[] = []
+    for (const id of ids) {
+      const r = await db.execute('UPDATE documents SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [now, now, id])
+      if (r.rowsAffected > 0) {
+        deleted++
+        undoable.push(id)
+      }
+    }
+    return ok(c, { deleted, undoable })
+  })
+
+  /** 批量移动分类（拖拽多选时用） */
+  app.post('/bulk-move', async (c) => {
+    const { ids, categoryId } = parse(
+      z.object({ ids: z.array(z.string().min(1)).min(1).max(200), categoryId: z.string().min(1) }),
+      await c.req.json().catch(() => ({})),
+    )
+    const cat = await db.execute('SELECT id FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [categoryId])
+    if (!cat.rows.length) throw notFound('目标分类')
+    const now = Date.now()
+    let moved = 0
+    for (const id of ids) {
+      const r = await db.execute(
+        'UPDATE documents SET category_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+        [categoryId, now, id],
+      )
+      moved += r.rowsAffected
+    }
+    return ok(c, { moved })
   })
 
   /** 软删除恢复（文件本体保留在磁盘，撤销删除后立即可预览） */

@@ -19,6 +19,7 @@ import { useToast } from '@/components/Toast'
 import { api } from '@/lib/api'
 import { fmtBytes, fmtTime, fmtSizeLong } from '@/lib/format'
 import { renderMarkdown } from '@/lib/markdown'
+import { parsePptx, revokeMedia, type PptxSlide, type PptxEl } from '@/lib/pptx'
 import { prepareMarkdown } from '@/lib/md-prepare'
 import { useInvalidate } from '@/lib/queries'
 import { Link } from '@/App'
@@ -410,44 +411,50 @@ function sanitizeDocx(html: string): string {
   return html.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/\son\w+="[^"]*"/gi, '').replace(/javascript:/gi, '')
 }
 
-/* ---------- PPTX ---------- */
+/* ---------- PPTX：纯 JS 版式渲染（形状/文本/图片/表格，无外部依赖） ---------- */
 
 function PptxViewer({ doc }: { doc: DocumentDto }) {
-  const [slides, setSlides] = useState<string[][] | null>(null)
+  const [slides, setSlides] = useState<PptxSlide[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [active, setActive] = useState(0)
+  const [mode, setMode] = useState<'slide' | 'outline'>('slide')
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(880)
+  const mediaRef = useRef<string[]>([])
+
+  // 容器宽度自适应
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth))
+    ro.observe(el)
+    setWidth(el.clientWidth)
+    return () => ro.disconnect()
+  }, [])
 
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       try {
-        if (doc.ext === 'ppt') {
-          throw new Error('老版 .ppt（PowerPoint 97-2003）为二进制格式，暂不支持内嵌预览，请下载后用 PowerPoint / Keynote 打开。')
-        }
         const res = await fetch(`/api/library/public/${doc.id}/file`)
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error?.message ?? `读取失败（${res.status}）`)
-        const JSZip = (await import('jszip')).default
-        const zip = await JSZip.loadAsync(await res.arrayBuffer())
-        const names = Object.keys(zip.files)
-          .filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n))
-          .sort((a, b) => Number(a.match(/(\d+)/)![1]) - Number(b.match(/(\d+)/)![1]))
-        const out: string[][] = []
-        for (const name of names) {
-          const xml = await zip.file(name)!.async('string')
-          const texts = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((m) => decodeXml(m[1]))
-          out.push(texts)
+        const parsed = await parsePptx(await res.blob())
+        if (cancelled) {
+          revokeMedia(mediaRef.current)
+          return
         }
-        if (cancelled) return
-        if (!out.length) throw new Error('没有在幻灯片中找到文字内容（可能全部为图片或矢量图形）')
-        setSlides(out)
+        for (const s of parsed.slides) for (const el of s.els) if (el.kind === 'image') mediaRef.current.push(el.src)
+        setSlides(parsed.slides)
       } catch (e) {
         if (!cancelled) setError((e as Error).message)
       }
     })()
     return () => {
       cancelled = true
+      revokeMedia(mediaRef.current)
+      mediaRef.current = []
     }
-  }, [doc.id, doc.ext])
+  }, [doc.id])
 
   if (error) return <Unavailable message={error} />
   if (!slides) {
@@ -458,11 +465,97 @@ function PptxViewer({ doc }: { doc: DocumentDto }) {
     )
   }
 
-  const current = slides[active] ?? []
+  const slide = slides[active] ?? slides[0]
+  const scale = width / slide.w
+  const ptToPx = width / (slide.w / 12_700)
+
+  const renderEl = (el: PptxEl, i: number) => {
+    const style: React.CSSProperties = {
+      position: 'absolute',
+      left: el.x * scale,
+      top: el.y * scale,
+      width: el.w * scale,
+      height: el.h * scale,
+    }
+    if (el.kind === 'image') {
+      return <img key={i} src={el.src} style={style} className="object-contain" alt="" />
+    }
+    if (el.kind === 'table') {
+      return (
+        <div key={i} style={{ ...style, overflow: 'hidden' }}>
+          <table className="w-full h-full border-collapse" style={{ fontSize: Math.max(9, 14 * ptToPx / 0.75 * 0.75) }}>
+            <tbody>
+              {el.rows.map((row, ri) => (
+                <tr key={ri}>
+                  {row.map((cell, ci) => (
+                    <td key={ci} className={`border border-[#b9c0cc] px-1.5 py-1 align-middle ${ri === 0 && el.header ? 'bg-chip font-semibold' : ''}`}>
+                      {cell}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+    }
+    // 文本形状
+    const justify = el.anchor === 'ctr' ? 'center' : el.anchor === 'b' ? 'flex-end' : 'flex-start'
+    const pad = 91440 * scale * 0.5
+    return (
+      <div
+        key={i}
+        style={{
+          ...style,
+          background: el.fill ?? undefined,
+          padding: `${45720 * scale}px ${91440 * scale}px`,
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: justify,
+          overflow: 'hidden',
+          borderRadius: 2,
+        }}
+      >
+        {el.paras.map((para, pi) => {
+          const indent = para.lvl * 0.6
+          return (
+            <div
+              key={pi}
+              style={{
+                fontSize: Math.max(9, (para.runs[0]?.sizePt ?? 14) * ptToPx),
+                fontWeight: para.runs[0]?.bold ? 650 : undefined,
+                color: para.runs[0]?.color ?? undefined,
+                textAlign: para.algn === 'ctr' ? 'center' : para.algn === 'r' ? 'right' : 'left',
+                marginLeft: indent + 'em',
+                lineHeight: 1.35,
+                whiteSpace: 'pre-wrap',
+              }}
+            >
+              {para.bullet ? `${para.bullet} ` : ''}
+              {para.runs.map((r, ri) => (
+                <span key={ri} style={{ fontWeight: r.bold ? 650 : undefined, color: r.color ?? undefined, fontSize: r.sizePt ? r.sizePt * ptToPx : undefined }}>
+                  {r.text}
+                </span>
+              ))}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
   return (
-    <div className="card overflow-hidden">
-      <div className="flex items-center gap-3 border-b border-line px-4 py-2.5 text-[12.5px]">
-        <span className="text-ink-3">幻灯片文字大纲</span>
+    <div className="card overflow-hidden" ref={wrapRef}>
+      <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5 text-[12.5px]">
+        <span className="text-ink-3">幻灯片</span>
+        <div className="flex rounded-lg border border-line p-0.5 text-[11.5px]">
+          <button className={`rounded px-2 py-0.5 ${mode === 'slide' ? 'bg-[#f1f3f7] font-medium' : 'text-ink-3'}`} onClick={() => setMode('slide')}>
+            版式
+          </button>
+          <button className={`rounded px-2 py-0.5 ${mode === 'outline' ? 'bg-[#f1f3f7] font-medium' : 'text-ink-3'}`} onClick={() => setMode('outline')}>
+            大纲
+          </button>
+        </div>
         <span className="ml-auto tabular-nums text-ink-3">
           <b className="text-ink">{active + 1}</b> / {slides.length}
         </span>
@@ -478,35 +571,66 @@ function PptxViewer({ doc }: { doc: DocumentDto }) {
           <ChevronRight size={14} />
         </button>
       </div>
-      <div className="grid gap-4 p-5 sm:grid-cols-[180px_1fr]">
-        <div className="flex max-h-[420px] flex-col gap-1 overflow-y-auto scrollbar-thin">
-          {slides.map((s, i) => (
-            <button
-              key={i}
-              onClick={() => setActive(i)}
-              className={`truncate rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors ${
-                i === active ? 'bg-brand-soft font-medium text-brand' : 'text-ink-2 hover:bg-raise'
-              }`}
+
+      {mode === 'slide' ? (
+        <div className="grid gap-4 p-5 sm:grid-cols-[190px_1fr]">
+          {/* 幻灯片缩略列表 */}
+          <div className="flex max-h-[540px] flex-col gap-1 overflow-y-auto scrollbar-thin">
+            {slides.map((s, i) => (
+              <button
+                key={i}
+                onClick={() => setActive(i)}
+                className={`truncate rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors ${
+                  i === active ? 'bg-brand-soft font-medium text-brand' : 'text-ink-2 hover:bg-raise'
+                }`}
+              >
+                {i + 1}. {s.title}
+              </button>
+            ))}
+          </div>
+          {/* 画布 */}
+          <div>
+            <div
+              className="relative mx-auto w-full overflow-hidden rounded-xl border border-line bg-white shadow-[0_6px_24px_rgb(20_30_50/0.12)]"
+              style={{ height: slide.h * scale }}
             >
-              {i + 1}. {s[0] ?? `第 ${i + 1} 页`}
-            </button>
-          ))}
+              {slide.els.map(renderEl)}
+            </div>
+            <p className="mt-2 text-center text-[11.5px] text-ink-3">
+              由内置渲染器按原始版式还原 · 图表等复杂对象建议下载后用 PowerPoint / Keynote 打开
+            </p>
+          </div>
         </div>
-        <div className="flex aspect-[16/9] flex-col justify-center rounded-xl border border-line bg-gradient-to-br from-white to-[#f7f9fc] p-7 shadow-[inset_0_1px_0_#fff]">
-          {current.length === 0 ? (
-            <p className="text-center text-[12.5px] text-ink-3">这一页没有文字内容</p>
-          ) : (
-            <>
-              <h3 className="mb-3 text-[19px] font-semibold leading-snug">{current[0]}</h3>
-              <ul className="md-body list-disc space-y-1.5 pl-5 text-[13px] leading-relaxed text-ink-2">
-                {current.slice(1, 40).map((t, i) => (
-                  <li key={i}>{t}</li>
-                ))}
-              </ul>
-            </>
-          )}
+      ) : (
+        /* 大纲视图 */
+        <div className="p-5">
+          <h3 className="mb-3 text-[16px] font-semibold">{slide.title}</h3>
+          <div className="md-body mx-auto max-w-[760px]">
+            {slide.outline.map((b, i) =>
+              b.kind === 'para' ? (
+                <p key={i} style={{ marginLeft: b.level * 1.2 + 'em' }} className={b.level === 0 ? 'my-1.5 text-[13.5px] text-ink' : 'my-1 text-[12.5px] text-ink-2'}>
+                  {b.level > 0 && <span className="mr-1.5 text-ink-3">–</span>}
+                  {b.text}
+                </p>
+              ) : (
+                <table key={i} className="my-2 w-full">
+                  <tbody>
+                    {b.rows.map((row, ri) => (
+                      <tr key={ri}>
+                        {row.map((c, ci) => (
+                          <td key={ci} className={`border border-line px-2 py-1 text-[12.5px] ${ri === 0 ? 'bg-sunken font-medium' : ''}`}>
+                            {c}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ),
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

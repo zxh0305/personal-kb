@@ -3,6 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ChevronLeft,
   ChevronRight,
+  Trash2,
   Download,
   ExternalLink,
   FileQuestion,
@@ -54,6 +55,15 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   const [uploadOpen, setUploadOpen] = useState(query.get('upload') === '1')
   const [catModal, setCatModal] = useState(false)
   const [renaming, setRenaming] = useState<DocumentDto | null>(null)
+  /** 勾选的文档 id（批量操作） */
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  /** 拖拽悬停的分类（高亮投放目标） */
+  const [dragOverCat, setDragOverCat] = useState<string | null>(null)
+  /** 拖拽携带的文档 id（含多选） */
+  const [dragIds, setDragIds] = useState<string[]>([])
+  const [pendingCatDelete, setPendingCatDelete] = useState<DocCategoryWithCount | null>(null)
+  const [childModalFor, setChildModalFor] = useState<string | null>(null)
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
   const [pendingDoc, setPendingDoc] = useState<DocumentDto | null>(null)
 
   const [debouncedQ, setDebouncedQ] = useState('')
@@ -89,6 +99,81 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
     onError: (e: Error) => toast.error(e.message),
   })
 
+  /** 批量删除（可撤销：一次性恢复全部） */
+  const undoIdsRef = useRef<string[]>([])
+  const bulkRemove = useMutation({
+    mutationFn: async (ids: string[]) => {
+      undoIdsRef.current = ids
+      const res = await api.post<{ deleted: number }>('/library/bulk-delete', { ids })
+      return res.deleted
+    },
+    onSuccess: (deleted) => {
+      setSelected(new Set())
+      toast.success(`已删除 ${deleted} 篇文档`, {
+        label: '撤销',
+        run: () => {
+          Promise.all(undoIdsRef.current.map((id) => api.post(`/library/${id}/restore`))).then(() => invalidate())
+        },
+      })
+      invalidate()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  /** 分类级联删除 */
+  const catRemove = useMutation({
+    mutationFn: (id: string) => api.del<{ removedDocs: number; removedCategories: number }>(`/library/categories/${id}`),
+    onSuccess: (res) => {
+      toast.success(`分类已删除（连带 ${res.removedDocs} 篇文档）`)
+      if (catId) setCatId(undefined)
+      invalidate()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  /** 拖拽文档到分类 */
+  const handleDropToCategory = (e: React.DragEvent, categoryId: string) => {
+    e.preventDefault()
+    setDragOverCat(null)
+    let ids = dragIds
+    try {
+      const raw = e.dataTransfer.getData('text/zhiji-doc-ids')
+      if (raw) ids = JSON.parse(raw) as string[]
+    } catch {}
+    if (!ids.length) return
+    if (ids.length === 1) {
+      update.mutate({ id: ids[0], patch: { categoryId } })
+      const name = cats.data?.find((c) => c.id === categoryId || c.children.some((x) => x.id === categoryId))?.name
+      toast.success(`已移动到「${name}」`)
+    } else {
+      api
+        .post<{ moved: number }>('/library/bulk-move', { ids, categoryId })
+        .then((r) => {
+          toast.success(`已移动 ${r.moved} 篇到「${cats.data?.find((c) => c.id === categoryId)?.name}」`)
+          setSelected(new Set())
+          invalidate()
+        })
+        .catch((err: Error) => toast.error(err.message))
+    }
+  }
+
+  /** 拖拽开始：携带勾选集合（拖未勾选的行则只带它自己） */
+  const startDocDrag = (id: string) => (e: React.DragEvent) => {
+    const ids = selected.has(id) ? [...selected] : [id]
+    setDragIds(ids)
+    e.dataTransfer.setData('text/zhiji-doc-ids', JSON.stringify(ids))
+    e.dataTransfer.effectAllowed = 'move'
+  }
+
+  const toggleSelect = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
   const currentCat = useMemo(() => {
     if (!catId) return null
     for (const top of cats.data ?? []) {
@@ -123,7 +208,17 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
         {/* 分类树 */}
         <aside className="flex flex-col gap-3.5 lg:sticky lg:top-[72px]">
           <div className="card px-2 py-3">
-            <div className="px-2.5 pb-1.5 text-[11.5px] tracking-[0.4px] text-ink-3">分类目录</div>
+            <div className="flex items-center justify-between px-2.5 pb-1.5">
+              <span className="text-[11.5px] tracking-[0.4px] text-ink-3">分类目录</span>
+              <button
+                className="rounded p-0.5 text-ink-3 hover:bg-raise hover:text-brand"
+                title="新建顶级分类"
+                aria-label="新建顶级分类"
+                onClick={() => setCatModal(true)}
+              >
+                <Plus size={14} />
+              </button>
+            </div>
             <TreeItem
               active={!catId && !starredOnly}
               icon={<LayoutGrid size={13} />}
@@ -145,6 +240,40 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                     setCatId(top.id)
                     if (starredOnly) navigate('/library')
                   }}
+                  dragOver={dragOverCat === top.id}
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    setDragOverCat(top.id)
+                  }}
+                  onDragLeave={() => setDragOverCat((v) => (v === top.id ? null : v))}
+                  onDrop={(e) => handleDropToCategory(e, top.id)}
+                  actions={
+                    <>
+                      <button
+                        className="rounded p-0.5 text-ink-3 hover:text-brand"
+                        title={`在「${top.name}」下新建子分类`}
+                        aria-label={`在 ${top.name} 下新建子分类`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setChildModalFor(top.id)
+                          setCatModal(true)
+                        }}
+                      >
+                        <Plus size={12} />
+                      </button>
+                      <button
+                        className="rounded p-0.5 text-ink-3 hover:bg-danger-soft hover:text-danger"
+                        title={`删除分类「${top.name}」`}
+                        aria-label={`删除分类 ${top.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setPendingCatDelete(top)
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </>
+                  }
                 />
                 {top.children.map((c) => (
                   <TreeItem
@@ -158,6 +287,26 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                       setCatId(c.id)
                       if (starredOnly) navigate('/library')
                     }}
+                    dragOver={dragOverCat === c.id}
+                    onDragOver={(e) => {
+                      e.preventDefault()
+                      setDragOverCat(c.id)
+                    }}
+                    onDragLeave={() => setDragOverCat((v) => (v === c.id ? null : v))}
+                    onDrop={(e) => handleDropToCategory(e, c.id)}
+                    actions={
+                      <button
+                        className="rounded p-0.5 text-ink-3 hover:bg-danger-soft hover:text-danger"
+                        title={`删除分类「${c.name}」`}
+                        aria-label={`删除分类 ${c.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setPendingCatDelete(c)
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    }
                   />
                 ))}
               </div>
@@ -194,6 +343,17 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
         <section className="min-w-0">
           <div className="mb-3.5 flex flex-wrap items-center gap-2">
             <SearchBox value={q} onChange={setQ} placeholder="在此分类中搜索文档…" className="w-[220px]" />
+            {selected.size > 0 && (
+              <div className="flex items-center gap-2 rounded-[10px] border border-brand/40 bg-brand-soft px-3 py-1.5 text-[12.5px]">
+                <span className="font-medium text-brand">已选 {selected.size} 篇</span>
+                <button className="text-danger hover:underline" onClick={() => setBatchDeleteOpen(true)}>
+                  批量删除
+                </button>
+                <button className="text-ink-3 hover:text-ink" onClick={() => setSelected(new Set())}>
+                  取消
+                </button>
+              </div>
+            )}
             <div className="ml-auto flex items-center gap-2">
               <Dropdown
                 label="排序"
@@ -285,6 +445,18 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                 <table className="w-full min-w-[640px] border-collapse text-[13px]">
                   <thead>
                     <tr className="text-left text-[11.5px] text-ink-3">
+                      <th className="w-8 pl-4">
+                        <input
+                          type="checkbox"
+                          className="h-3.5 w-3.5 accent-[#3f7dfb]"
+                          checked={docs.data.items.length > 0 && docs.data.items.every((d) => selected.has(d.id))}
+                          onChange={() => {
+                            if (docs.data.items.every((d) => selected.has(d.id))) setSelected(new Set())
+                            else setSelected(new Set(docs.data.items.map((d) => d.id)))
+                          }}
+                          aria-label="全选当前页"
+                        />
+                      </th>
                       <th className="px-5 py-2 font-medium">
                         名称
                         <span className="sr-only">（当前排序：{SORT_LABEL[sort]}）</span>
@@ -297,7 +469,22 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                   </thead>
                   <tbody>
                     {docs.data.items.map((d) => (
-                      <tr key={d.id} className="group border-t border-divider transition-colors hover:bg-sunken">
+                      <tr
+                        key={d.id}
+                        draggable
+                        onDragStart={startDocDrag(d.id)}
+                        className={`group border-t border-divider transition-colors hover:bg-sunken ${selected.has(d.id) ? 'bg-brand-soft/40' : ''}`}
+                      >
+                        <td className="w-8 pl-4">
+                          <input
+                            type="checkbox"
+                            className="h-3.5 w-3.5 accent-[#3f7dfb]"
+                            checked={selected.has(d.id)}
+                            onChange={() => toggleSelect(d.id)}
+                            aria-label={`选择 ${d.name}`}
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        </td>
                         <td className="max-w-0 px-5 py-2.5">
                           <Link to={`/docs/${d.id}`} className="flex items-center gap-3" aria-label={`打开 ${d.name}`} data-name={d.name}>
                             <FileIcon ext={d.ext} />
@@ -318,10 +505,8 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                         <td className="px-3 py-2">
                           <DocMenu
                             doc={d}
-                            cats={cats.data ?? []}
                             onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
                             onRename={() => setRenaming(d)}
-                            onMove={(categoryId) => update.mutate({ id: d.id, patch: { categoryId } })}
                             onDelete={() => setPendingDoc(d)}
                           />
                         </td>
@@ -335,16 +520,29 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
             {docs.data && docs.data.items.length > 0 && mode === 'grid' && (
               <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
                 {docs.data.items.map((d) => (
-                  <article key={d.id} className="group relative rounded-xl border border-line p-4 transition-[border-color,box-shadow] hover:border-edge hover:shadow-card">
+                  <article
+                    key={d.id}
+                    draggable
+                    onDragStart={startDocDrag(d.id)}
+                    className={`group relative rounded-xl border border-line p-4 transition-[border-color,box-shadow] hover:border-edge hover:shadow-card ${selected.has(d.id) ? 'bg-brand-soft/40 ring-1 ring-brand/30' : ''}`}
+                  >
                     <Link to={`/docs/${d.id}`} className="absolute inset-0 z-0" aria-label={`打开 ${d.name}`}>{null}</Link>
                     <div className="relative z-10 mb-2.5 flex items-start justify-between">
-                      <FileIcon ext={d.ext} size={36} />
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="h-3.5 w-3.5 accent-[#3f7dfb]"
+                          checked={selected.has(d.id)}
+                          onChange={() => toggleSelect(d.id)}
+                          aria-label={`选择 ${d.name}`}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                        <FileIcon ext={d.ext} size={36} />
+                      </div>
                       <DocMenu
                         doc={d}
-                        cats={cats.data ?? []}
                         onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
                         onRename={() => setRenaming(d)}
-                        onMove={(categoryId) => update.mutate({ id: d.id, patch: { categoryId } })}
                         onDelete={() => setPendingDoc(d)}
                       />
                     </div>
@@ -362,6 +560,28 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
         </section>
       </div>
 
+      <ConfirmDialog
+        open={pendingCatDelete != null}
+        title={`删除分类「${pendingCatDelete?.name ?? ''}」`}
+        message={`将连带删除其子分类及下面的全部文档（共 ${pendingCatDelete?.count ?? 0} 篇），文件会从本地存储移除，删除后不可恢复。`}
+        busy={catRemove.isPending}
+        onCancel={() => setPendingCatDelete(null)}
+        onConfirm={() => {
+          if (pendingCatDelete) catRemove.mutate(pendingCatDelete.id)
+          setPendingCatDelete(null)
+        }}
+      />
+      <ConfirmDialog
+        open={batchDeleteOpen}
+        title={`批量删除 ${selected.size} 篇文档`}
+        message="文档将从列表移除（可在提示里一次性撤销）。"
+        busy={bulkRemove.isPending}
+        onCancel={() => setBatchDeleteOpen(false)}
+        onConfirm={() => {
+          bulkRemove.mutate([...selected])
+          setBatchDeleteOpen(false)
+        }}
+      />
       <UploadModal
         open={uploadOpen}
         cats={cats.data ?? []}
@@ -375,7 +595,11 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
       <NewCategoryModal
         open={catModal}
         cats={cats.data ?? []}
-        onClose={() => setCatModal(false)}
+        presetParentId={childModalFor}
+        onClose={() => {
+          setCatModal(false)
+          setChildModalFor(null)
+        }}
         onCreated={() => {
           setCatModal(false)
           invalidate()
@@ -411,6 +635,11 @@ function TreeItem({
   sub,
   icon,
   onClick,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  dragOver,
+  actions,
 }: {
   label: string
   count?: number
@@ -418,34 +647,53 @@ function TreeItem({
   sub?: boolean
   icon?: React.ReactNode
   onClick: () => void
+  onDragOver?: (e: React.DragEvent) => void
+  onDragLeave?: () => void
+  onDrop?: (e: React.DragEvent) => void
+  dragOver?: boolean
+  actions?: React.ReactNode
 }) {
   return (
-    <button
-      onClick={onClick}
-      className={`flex w-full items-center gap-2 rounded-[9px] py-[7px] text-left text-[13px] transition-colors ${
-        sub ? 'pl-7' : 'pl-2.5'
-      } ${active ? 'bg-brand-soft font-semibold text-brand' : 'text-ink-2 hover:bg-raise'}`}
+    <div
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      className={`group/tree relative flex items-center rounded-[9px] transition-colors ${
+        dragOver ? 'ring-2 ring-brand bg-brand-soft' : ''
+      } ${active ? 'bg-brand-soft' : 'hover:bg-raise'}`}
     >
-      <span className="flex w-3.5 shrink-0 justify-center">{icon}</span>
-      <span className="flex-1 truncate">{label}</span>
-      {count !== undefined && <span className={`pr-1 text-[11.5px] tabular-nums ${active ? 'text-brand' : 'text-ink-3'}`}>{count}</span>}
-    </button>
+      <button
+        onClick={onClick}
+        className={`flex min-w-0 flex-1 items-center gap-2 py-[7px] text-left text-[13px] ${
+          sub ? 'pl-7' : 'pl-2.5'
+        } ${active ? 'font-semibold text-brand' : 'text-ink-2'}`}
+      >
+        <span className="flex w-3.5 shrink-0 justify-center">{icon}</span>
+        <span className="flex-1 truncate">{label}</span>
+      </button>
+      {actions && (
+        <span className={`flex shrink-0 items-center gap-0.5 pr-1.5 transition-opacity ${dragOver ? '' : 'opacity-0 group-hover/tree:opacity-100'}`}>
+          {actions}
+        </span>
+      )}
+      {count !== undefined && (
+        <span className={`shrink-0 pr-2.5 text-[11.5px] tabular-nums ${active ? 'text-brand' : 'text-ink-3'} ${actions ? 'group-hover/tree:hidden' : ''}`}>
+          {count}
+        </span>
+      )}
+    </div>
   )
 }
 
 function DocMenu({
   doc,
-  cats,
   onStar,
   onRename,
-  onMove,
   onDelete,
 }: {
   doc: DocumentDto
-  cats: DocCategoryWithCount[]
   onStar: () => void
   onRename: () => void
-  onMove: (categoryId: string) => void
   onDelete: () => void
 }) {
   return (
@@ -492,32 +740,6 @@ function DocMenu({
           >
             重命名
           </MenuItem>
-          <MenuDivider />
-          <div className="px-2.5 pb-1 pt-1 text-[11px] text-ink-3">移动到分类</div>
-          {cats.flatMap((top) => [
-            <MenuItem
-              key={top.id}
-              active={doc.categoryId === top.id}
-              onClick={() => {
-                close()
-                onMove(top.id)
-              }}
-            >
-              {top.name}
-            </MenuItem>,
-            ...top.children.map((c) => (
-              <MenuItem
-                key={c.id}
-                active={doc.categoryId === c.id}
-                onClick={() => {
-                  close()
-                  onMove(c.id)
-                }}
-              >
-                <span className="pl-2 text-ink-3">{top.name} / {c.name}</span>
-              </MenuItem>
-            )),
-          ])}
           <MenuDivider />
           <MenuItem
             danger
@@ -725,11 +947,13 @@ function UploadModal({
 function NewCategoryModal({
   open,
   cats,
+  presetParentId,
   onClose,
   onCreated,
 }: {
   open: boolean
   cats: DocCategoryWithCount[]
+  presetParentId?: string | null
   onClose: () => void
   onCreated: () => void
 }) {
@@ -740,10 +964,10 @@ function NewCategoryModal({
   useEffect(() => {
     if (open) {
       setName('')
-      setParentId('')
-      setIcon('▤')
+      setParentId(presetParentId ?? '')
+      setIcon(presetParentId ? '◱' : '▤')
     }
-  }, [open])
+  }, [open, presetParentId])
 
   const create = useMutation({
     mutationFn: () => api.post('/library/categories', { name: name.trim(), parentId: parentId || null, icon }),

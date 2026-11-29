@@ -32,6 +32,8 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
   const [editing, setEditing] = useState<NoteDto | null>(null)
   const [folderModal, setFolderModal] = useState(false)
   const [moveModal, setMoveModal] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<{ kind: 'note' | 'folder'; id: string; name: string; parentId: string | null } | null>(null)
 
   // 搜索防抖
@@ -76,6 +78,26 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
     mutationFn: (id: string) => api.del(`/notes/${id}`),
     onSuccess: () => {
       toast.success('笔记已删除')
+      invalidate()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  const undoIdsRef = useRef<string[]>([])
+  const bulkRemove = useMutation({
+    mutationFn: async (ids: string[]) => {
+      undoIdsRef.current = ids
+      const res = await api.post<{ deleted: number }>('/notes/bulk-delete', { ids })
+      return res.deleted
+    },
+    onSuccess: (deleted) => {
+      setSelected(new Set())
+      toast.success(`已删除 ${deleted} 条笔记`, {
+        label: '撤销',
+        run: () => {
+          Promise.all(undoIdsRef.current.map((id) => api.post(`/notes/${id}/restore`))).then(() => invalidate())
+        },
+      })
       invalidate()
     },
     onError: (e: Error) => toast.error(e.message),
@@ -222,6 +244,17 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
               <h2 className="text-[15px] font-semibold">{starredOnly ? '星标笔记' : folderName}</h2>
               <span className="text-[12px] text-ink-3">{notes.data?.total ?? 0} 条</span>
             </div>
+            {selected.size > 0 && (
+              <div className="flex items-center gap-2 rounded-[10px] border border-brand/40 bg-brand-soft px-3 py-1.5 text-[12.5px]">
+                <span className="font-medium text-brand">已选 {selected.size} 条</span>
+                <button className="text-danger hover:underline" onClick={() => setBatchDeleteOpen(true)}>
+                  批量删除
+                </button>
+                <button className="text-ink-3 hover:text-ink" onClick={() => setSelected(new Set())}>
+                  取消
+                </button>
+              </div>
+            )}
             <div className="ml-auto flex flex-wrap items-center gap-2">
               <SearchBox value={q} onChange={setQ} placeholder="搜索标题或内容…" className="w-[190px]" autoFocus={false} />
               <Dropdown
@@ -313,6 +346,15 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
                 <NoteCard
                   key={n.id}
                   note={n}
+                  selected={selected.has(n.id)}
+                  onSelect={() =>
+                    setSelected((prev) => {
+                      const next = new Set(prev)
+                      if (next.has(n.id)) next.delete(n.id)
+                      else next.add(n.id)
+                      return next
+                    })
+                  }
                   onOpen={() => setEditing(n)}
                   onStar={() => star.mutate(n)}
                   onDelete={() => setPendingDelete({ kind: 'note', id: n.id, name: n.title, parentId: null })}
@@ -366,6 +408,17 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
           if (pendingDelete) confirmDelete.mutate(pendingDelete)
+        }}
+      />
+      <ConfirmDialog
+        open={batchDeleteOpen}
+        title={`批量删除 ${selected.size} 条笔记`}
+        message="笔记将从列表移除（可在提示里一次性撤销）。"
+        busy={bulkRemove.isPending}
+        onCancel={() => setBatchDeleteOpen(false)}
+        onConfirm={() => {
+          bulkRemove.mutate([...selected])
+          setBatchDeleteOpen(false)
         }}
       />
       <BulkMoveModal
@@ -427,12 +480,36 @@ function FolderItem({
   )
 }
 
-function NoteCard({ note, onOpen, onStar, onDelete }: { note: NoteDto; onOpen: () => void; onStar: () => void; onDelete: () => void }) {
+function NoteCard({
+  note,
+  selected,
+  onSelect,
+  onOpen,
+  onStar,
+  onDelete,
+}: {
+  note: NoteDto
+  selected: boolean
+  onSelect: () => void
+  onOpen: () => void
+  onStar: () => void
+  onDelete: () => void
+}) {
   const style = NOTE_CATEGORY_STYLE[note.category]
   const preview = note.content.replace(/[#>*`_\-[\]()]/g, '').replace(/\s+/g, ' ').trim()
   return (
-    <article className="card group relative flex min-h-[132px] cursor-pointer flex-col p-5 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-hover">
+    <article
+      className={`card group relative flex min-h-[132px] cursor-pointer flex-col p-5 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-hover ${selected ? 'ring-1 ring-brand/40' : ''}`}
+    >
       <button className="absolute inset-0 z-0" aria-label={`打开笔记 ${note.title}`} onClick={onOpen} />
+      <input
+        type="checkbox"
+        className="absolute left-3 top-3 z-20 h-3.5 w-3.5 accent-[#3f7dfb]"
+        checked={selected}
+        onChange={onSelect}
+        aria-label={`选择 ${note.title}`}
+        onClick={(e) => e.stopPropagation()}
+      />
       <div className="relative z-10 mb-2 flex items-center gap-1.5">
         <span className="tag" style={{ background: style.soft, color: style.color }}>
           {note.category}

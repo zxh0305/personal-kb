@@ -279,6 +279,22 @@ export function noteRoutes(db: Client) {
     return ok(c, toNote(r.rows[0]))
   })
 
+  /** 批量删除（软删除，可撤销） */
+  app.post('/bulk-delete', async (c) => {
+    const { ids } = parse(z.object({ ids: z.array(z.string().min(1)).min(1).max(200) }), await c.req.json().catch(() => ({})))
+    const now = Date.now()
+    let deleted = 0
+    const undoable: string[] = []
+    for (const id of ids) {
+      const r = await db.execute('UPDATE notes SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [now, now, id])
+      if (r.rowsAffected > 0) {
+        deleted++
+        undoable.push(id)
+      }
+    }
+    return ok(c, { deleted, undoable })
+  })
+
   /** 软删除恢复 */
   app.post('/:id/restore', async (c) => {
     const id = c.req.param('id')

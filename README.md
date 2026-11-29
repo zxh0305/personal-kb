@@ -18,7 +18,7 @@ pnpm install
 pnpm dev
 ```
 
-打开 http://127.0.0.1:5173 即可使用，首次启动会自带一些示例数据。
+打开 http://127.0.0.1:5173 即可使用。全新启动是空的（各页面都有空状态引导）；想预览演示数据可运行 `pnpm seed`。
 
 生产模式：
 
@@ -27,7 +27,9 @@ pnpm build
 pnpm start      # 访问 http://127.0.0.1:8787
 ```
 
-其它命令：`pnpm test` 运行测试，`pnpm backup` 备份数据。
+其它命令：`pnpm test` 运行测试，`pnpm seed` 灌入演示数据，`pnpm backup` 备份数据。
+
+> 格式预览说明：PDF / DOCX / PPTX / Markdown 全部由内置渲染器处理，无外部依赖；老式二进制 `.doc` / `.ppt` 暂不支持在线预览（给出引导，可下载后用 Office 打开）。
 
 ## 数据
 

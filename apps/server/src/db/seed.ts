@@ -22,31 +22,49 @@ export interface SeedOptions {
   force?: boolean
 }
 
+/** 收件箱清单兜底（seed 用）：无标记清单时创建一个真正的收件箱 */
+async function ensureInboxSeed(db: import('@libsql/client').Client) {
+  const r = await db.execute('SELECT id FROM todo_lists WHERE is_inbox = 1 AND deleted_at IS NULL LIMIT 1')
+  if (r.rows.length) return
+  const now = Date.now()
+  await db.execute(
+    "INSERT INTO todo_lists(id, name, color, sort_order, is_inbox, created_at, updated_at) VALUES (?, '收件箱', '#5f6b7d', -100, 1, ?, ?)",
+    [newId('lst'), now, now],
+  )
+}
+
+/** 显式灌入演示数据：pnpm seed */
+export async function seedDemo(db: import('@libsql/client').Client) {
+  return seedIfEmpty(db, { force: true })
+}
+
 export async function seedIfEmpty(db: import('@libsql/client').Client, opts: SeedOptions = {}) {
-  const count = await db.execute('SELECT COUNT(*) AS n FROM todos')
-  if (Number(count.rows[0].n) > 0 && !opts.force) return false
-  if (opts.force) {
-    for (const table of ['todos', 'todo_lists', 'notes', 'note_folders', 'documents', 'doc_categories']) {
-      await db.execute(`DELETE FROM ${table}`)
-    }
+  // V1.1：新库不再自动灌演示数据（空库即空应用，靠空状态引导）。
+  // 演示数据通过 `pnpm seed` 显式写入（seedDemo）。
+  if (!opts.force) {
+    await ensureInboxSeed(db)
+    return false
+  }
+  for (const table of ['todos', 'todo_lists', 'notes', 'note_folders', 'documents', 'doc_categories']) {
+    await db.execute(`DELETE FROM ${table}`)
   }
 
   const now = Date.now()
   const day = 86_400_000
   const ids = {
-    lists: ['工作', '学习', '生活', '杂事'],
+    lists: ['收件箱', '工作', '学习', '生活', '杂事'],
     noteFolders: ['工作', '学习', '读书', '生活'],
   } as const
 
-  // ---- 待办清单 ----
-  const listColors = ['#3f7dfb', '#e0a020', '#12a37b', '#5f6b7d']
+  // ---- 待办清单（第一条为收件箱） ----
+  const listColors = ['#5f6b7d', '#3f7dfb', '#e0a020', '#12a37b', '#6d7891']
   const listIds: Record<string, string> = {}
   for (const [i, name] of ids.lists.entries()) {
     const id = newId('lst')
     listIds[name] = id
     await db.execute(
-      'INSERT INTO todo_lists(id, name, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [id, name, listColors[i], i, now, now],
+      'INSERT INTO todo_lists(id, name, color, sort_order, is_inbox, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [id, name, listColors[i], i - 100, name === '收件箱' ? 1 : 0, now, now],
     )
   }
 

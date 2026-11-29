@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDb } from '../src/db/index.ts'
-import { seedIfEmpty } from '../src/db/seed.ts'
+import { seedDemo } from '../src/db/seed.ts'
 import { buildApp } from '../src/app.ts'
 
 let dir: string
@@ -30,7 +30,7 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'zhiji-test-'))
   handle = await openDb({ dbPath: join(dir, 'kb.db'), docsDir: join(dir, 'docs') })
-  await seedIfEmpty(handle.db)
+  await seedDemo(handle.db)
   app = buildApp({ db: handle.db, docsDir: join(dir, 'docs'), dataDir: dir })
 })
 
@@ -287,4 +287,63 @@ test('overview 返回本周完成数', async () => {
   const ov = (await call('GET', '/api/overview')).json!.data as { weeklyCompleted: number }
   assert.equal(typeof ov.weeklyCompleted, 'number')
   assert.ok(ov.weeklyCompleted > 0, '本周已完成 > 0（测试中标记过完成）')
+})
+
+test('删除分类连带：子分类与文档一并删除且文件移除', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string; name: string; children: { id: string }[] }[]
+  const tech = cats.find((c) => c.name === '技术文档')!
+  const before = (await call('GET', `/api/library?categoryId=${tech.id}`)).json!.data as { items: { id: string }[] }
+
+  // 先传一个真实文件进去，验证文件本体被移除
+  const form = new FormData()
+  form.append('file', new File(['# 级联测试'], '级联测试.md', { type: 'text/markdown' }))
+  form.append('categoryId', tech.children[0]?.id ?? tech.id)
+  const doc = (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))).json()).data as { id: string }
+
+  const res = await call('DELETE', `/api/library/categories/${tech.id}`)
+  assert.equal(res.status, 200)
+  const data = res.json!.data as { removedDocs: number; removedCategories: number }
+  assert.ok(data.removedDocs >= before.items.length, '文档应被连带删除')
+  assert.equal(data.removedCategories, tech.children.length + 1, '子分类一并删除')
+
+  // 子分类已被删除（categories 接口不再返回）
+  const catsAfter = (await call('GET', '/api/library/categories')).json!.data as { id: string; name: string }[]
+  assert.ok(!catsAfter.some((c) => c.id === tech.id), '顶级分类应已删除')
+  assert.ok(!catsAfter.some((c) => c.parentId === tech.id), '子分类应已删除')
+  const gone = (await call('GET', `/api/library/public/${doc.id}/text`))
+  assert.equal(gone.status, 404, '文档已删除')
+})
+
+test('批量删除与批量移动文档', async () => {
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string; children: { id: string }[] }[]
+  const target = cats.find((c) => c.children.length)!.children[0]
+  const mk = async (name: string) => {
+    const form = new FormData()
+    form.append('file', new File([name], `${name}.md`, { type: 'text/markdown' }))
+    form.append('categoryId', cats[0].id)
+    return (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))).json()).data as { id: string }
+  }
+  const d1 = await mk('批量1')
+  const d2 = await mk('批量2')
+  const moved = await call('POST', '/api/library/bulk-move', { ids: [d1.id, d2.id], categoryId: target.id })
+  assert.equal((moved.json!.data as { moved: number }).moved, 2)
+  const got1 = (await call('GET', `/api/library/${d1.id}`)).json!.data as { categoryId: string }
+  assert.equal(got1.categoryId, target.id)
+
+  const del = await call('POST', '/api/library/bulk-delete', { ids: [d1.id, d2.id] })
+  assert.equal((del.json!.data as { deleted: number }).deleted, 2)
+  assert.equal((await call('GET', `/api/library/${d1.id}`)).status, 404)
+  const restored = await call('POST', `/api/library/${d1.id}/restore`)
+  assert.equal(restored.status, 200)
+  await call('DELETE', `/api/library/${d1.id}`)
+})
+
+test('笔记批量删除', async () => {
+  const n1 = (await call('POST', '/api/notes', { title: '批量笔记1' })).json!.data as { id: string }
+  const n2 = (await call('POST', '/api/notes', { title: '批量笔记2' })).json!.data as { id: string }
+  const del = await call('POST', '/api/notes/bulk-delete', { ids: [n1.id, n2.id] })
+  assert.equal((del.json!.data as { deleted: number }).deleted, 2)
+  assert.equal((await call('GET', `/api/notes/${n1.id}`)).status, 404)
+  await call('POST', `/api/notes/${n1.id}/restore`)
+  assert.equal((await call('GET', `/api/notes/${n1.id}`)).status, 200)
 })
