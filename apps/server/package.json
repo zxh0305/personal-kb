@@ -5,10 +5,15 @@
   "type": "module",
   "dependencies": {
     "@hono/node-server": "2.1.5",
+    "@libsql/client": "0.18.0",
     "@zhiji/shared": "workspace:*",
+    "docx": "^9.16.1",
     "hono": "4.13.14",
-    "zod": "4.6.7",
-    "@libsql/client": "0.18.0"
+    "mammoth": "1.13.0",
+    "marked": "^18.3.0",
+    "turndown": "^7.2.5",
+    "turndown-plugin-gfm": "^1.0.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.6",

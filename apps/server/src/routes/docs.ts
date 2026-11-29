@@ -27,6 +27,7 @@ import { Readable } from 'node:stream'
 import { ApiError, conflict, notFound, ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
 import { ensureDefaultCategory, liftChildren } from '../lib/repo.ts'
+import { md2docx } from '../lib/md2docx.ts'
 
 const DOC_SELECT = `
   SELECT d.*, c.name AS cat_name, p.name AS parent_name
@@ -155,6 +156,28 @@ export function docRoutes(db: Client, docsDir: string) {
   const versionsDir = join(dirname(docsDir), 'versions')
   const MAX_VERSIONS = 20
 
+  /** 在线编辑草稿目录（mai_portal 模式：编辑 Markdown 稿，导出时转换成 Word） */
+  const draftsDir = join(dirname(docsDir), 'drafts')
+  const draftPath = (id: string) => join(draftsDir, `${id}.md`)
+
+  /** Word → Markdown 编辑稿：mammoth 转 HTML（图片内联 data URI），turndown/GFM 转标准 Markdown（保留表格） */
+  async function docxToMarkdown(absPath: string): Promise<string> {
+    const mammoth = await import('mammoth')
+    const { value: html } = await mammoth.convertToHtml({ path: absPath })
+    // mammoth 的单元格都包一层 <p>，会在 GFM 表格单元格里产生换行（GFM 单元格不支持换行），先收敛掉
+    const collapsed = html.replace(/<t([hd])[^>]*>\s*<p>([\s\S]*?)<\/p>\s*<\/t\1>/g, '<t$1>$2</t$1>')
+    const { default: TurndownService } = await import('turndown')
+    const { default: gfm } = await import('turndown-plugin-gfm')
+    const td = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-', emDelimiter: '*' })
+    // gfm 是 { gfm, tables, strikethrough } 集合，use 需要传函数
+    if (gfm && typeof gfm === 'object' && 'gfm' in (gfm as Record<string, unknown>)) {
+      td.use((gfm as { gfm: unknown }).gfm)
+    } else {
+      td.use(gfm)
+    }
+    return td.turndown(collapsed)
+  }
+
   function toVersion(row: Record<string, unknown>): DocVersionDto {
     return {
       id: String(row.id),
@@ -194,13 +217,14 @@ export function docRoutes(db: Client, docsDir: string) {
     }
   }
 
-  /** 物理删除文档时（分类级联删除）清掉版本文件与记录 */
+  /** 物理删除文档时（分类级联删除）清掉版本文件、编辑稿与记录 */
   async function purgeVersions(docId: string): Promise<void> {
     const rows = (await db.execute('SELECT id, ext FROM doc_versions WHERE doc_id = ?', [docId])).rows
     for (const r of rows) {
       await rm(join(versionsDir, docId, `${String(r.id)}.${String(r.ext)}`), { force: true }).catch(() => {})
     }
     await db.execute('DELETE FROM doc_versions WHERE doc_id = ?', [docId])
+    await rm(draftPath(docId), { force: true }).catch(() => {})
   }
 
   /* ---------- 分类 ---------- */
@@ -513,6 +537,8 @@ export function docRoutes(db: Client, docsDir: string) {
     // 先留档旧文件再覆盖（同扩展名时旧内容会被 writeFile 覆盖，顺序不能反）
     await snapshotVersion(id, oldKey, '替换文件')
     await writeFile(join(docsDir, newKey), bytes)
+    // 文件换新：旧的在线编辑稿已过时，一并作废（下次打开编辑器会从新文件重新导入）
+    await rm(draftPath(id), { force: true }).catch(() => {})
     if (oldKey && oldKey !== newKey && !oldKey.includes('/') && !oldKey.includes('..')) {
       await unlink(join(docsDir, oldKey)).catch(() => {})
     }
@@ -525,6 +551,95 @@ export function docRoutes(db: Client, docsDir: string) {
     )
     const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
     return ok(c, toDoc(r.rows[0]))
+  })
+
+  /* ---------- 在线编辑草稿（编辑 Markdown 稿，导出时转换成 Word） ---------- */
+
+  /** 读取编辑稿：没有草稿时，docx 自动从原文件导入生成 */
+  app.get('/:id/draft', async (c) => {
+    const id = c.req.param('id')
+    const r = await db.execute('SELECT ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!r.rows.length) throw notFound('文档')
+    const row = r.rows[0]
+    const ext = String(row.ext)
+    if (existsSync(draftPath(id))) {
+      return ok(c, { content: await readFile(draftPath(id), 'utf8'), generated: false })
+    }
+    if (ext === 'docx') {
+      if (!row.storage_key) throw new ApiError(404, 'NOT_FOUND', '这是示例数据，未附带文件本体')
+      const src = join(docsDir, String(row.storage_key))
+      if (!existsSync(src)) throw new ApiError(404, 'NOT_FOUND', '文件本体不存在，可能已被移动或删除')
+      const md = await docxToMarkdown(src)
+      await mkdir(draftsDir, { recursive: true })
+      await writeFile(draftPath(id), md, 'utf8')
+      return ok(c, { content: md, generated: true })
+    }
+    throw new ApiError(
+      415,
+      'UNSUPPORTED_TYPE',
+      ext === 'doc'
+        ? '老版 .doc 无法解析；请用 Word 另存为 .docx 后「替换文件」，再在线编辑'
+        : `${ext.toUpperCase()} 暂不支持在线编辑`,
+    )
+  })
+
+  /** 保存编辑稿 */
+  app.put('/:id/draft', async (c) => {
+    const id = c.req.param('id')
+    const r = await db.execute('SELECT ext FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!r.rows.length) throw notFound('文档')
+    const ext = String(r.rows[0].ext)
+    if (!['doc', 'docx'].includes(ext)) {
+      throw new ApiError(415, 'UNSUPPORTED_TYPE', `${ext.toUpperCase()} 不使用 Word 编辑稿`)
+    }
+    const input = parse(z.object({ content: z.string().max(2_000_000, '内容过长（上限 200 万字符）') }), await c.req.json().catch(() => ({})))
+    await mkdir(draftsDir, { recursive: true })
+    await writeFile(draftPath(id), input.content, 'utf8')
+    return ok(c, { saved: true, savedAt: Date.now() })
+  })
+
+  /**
+   * 导出 Word：md / txt 用原文转换，doc / docx 用编辑稿（无草稿时 docx 自动导入原文件）。
+   * 返回 .docx 字节流；「替换原文档」由前端把导出结果再走 replace 上传回来。
+   */
+  app.get('/:id/export/docx', async (c) => {
+    const id = c.req.param('id')
+    const r = await db.execute('SELECT id, name, ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [id])
+    if (!r.rows.length) throw notFound('文档')
+    const row = r.rows[0]
+    const ext = String(row.ext)
+    let md: string
+    if (['md', 'txt'].includes(ext)) {
+      if (!row.storage_key) throw new ApiError(404, 'NOT_FOUND', '这是示例数据，未附带文件本体')
+      try {
+        md = await readFile(join(docsDir, String(row.storage_key)), 'utf8')
+      } catch {
+        throw new ApiError(404, 'NOT_FOUND', '文件本体不存在，可能已被移动或删除')
+      }
+    } else if (ext === 'docx' || ext === 'doc') {
+      if (existsSync(draftPath(id))) {
+        md = await readFile(draftPath(id), 'utf8')
+      } else if (ext === 'docx' && row.storage_key && existsSync(join(docsDir, String(row.storage_key)))) {
+        // 未编辑过草稿：直接按原文件内容导出（转换器重新排版）
+        md = await docxToMarkdown(join(docsDir, String(row.storage_key)))
+      } else {
+        throw new ApiError(404, 'NOT_FOUND', ext === 'doc' ? '老版 .doc 无法解析，请先用 Word 另存为 .docx 替换' : '文件本体不存在')
+      }
+    } else {
+      throw new ApiError(415, 'UNSUPPORTED_TYPE', `${ext.toUpperCase()} 不支持导出为 Word`)
+    }
+    const bytes = await md2docx(md)
+    const name = `${row.name}.docx`
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'content-length': String(bytes.length),
+        'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    })
   })
 
   /** 批量删除（软删除，可撤销） */
@@ -766,6 +881,8 @@ export function docRoutes(db: Client, docsDir: string) {
     const bytes = await readFile(src)
     const newKey = `${id}.${versionExt}`
     await writeFile(join(docsDir, newKey), bytes)
+    // 文件回滚到历史版本：编辑稿随之作废
+    await rm(draftPath(id), { force: true }).catch(() => {})
     if (oldKey && oldKey !== newKey && !oldKey.includes('/') && !oldKey.includes('..')) {
       await unlink(join(docsDir, oldKey)).catch(() => {})
     }

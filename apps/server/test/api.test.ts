@@ -209,6 +209,60 @@ test('知识库：MD 正文应用内编辑并自动留档，可恢复', async ()
   await call('DELETE', `/api/library/${docx.id}`)
 })
 
+test('知识库：Word 编辑稿自动导入、可编辑、可导出 Word（mai_portal 模式）', async () => {
+  // 用 md2docx 生成一份真实 docx（标题+段落+表格），保证 mammoth 能解析
+  const { md2docx } = await import('../src/lib/md2docx.ts')
+  const docxBytes = await md2docx('# 季度报告\n\n第一段内容\n\n| A | B |\n| --- | --- |\n| 1 | 2 |')
+  const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
+  const form = new FormData()
+  form.append('file', new File([docxBytes], '季度报告.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))
+  form.append('categoryId', cats[0].id)
+  const doc = (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))).json()).data as { id: string }
+
+  // 读取编辑稿：首次自动从 Word 导入（含表格）
+  const draft = (await call('GET', `/api/library/${doc.id}/draft`)).json!.data as { content: string; generated: boolean }
+  assert.equal(draft.generated, true)
+  assert.ok(draft.content.includes('季度报告'), '编辑稿应含标题')
+  assert.ok(draft.content.includes('| --- | --- |'), '编辑稿应保留 GFM 表格结构')
+
+  // 保存编辑稿
+  const put = await call('PUT', `/api/library/${doc.id}/draft`, { content: draft.content + '\n\n新增的一句' })
+  assert.equal(put.status, 200)
+  const draft2 = (await call('GET', `/api/library/${doc.id}/draft`)).json!.data as { content: string; generated: boolean }
+  assert.equal(draft2.generated, false)
+  assert.ok(draft2.content.includes('新增的一句'))
+
+  // 导出 Word：按编辑稿转换，返回真实 docx 字节
+  const res = await app.fetch(new Request(`http://127.0.0.1/api/library/${doc.id}/export/docx`))
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+  const buf = Buffer.from(await res.arrayBuffer())
+  assert.ok(buf.length > 1000 && buf.subarray(0, 2).toString() === 'PK', '导出应为合法 docx（zip）')
+
+  // md 文档也能导出 Word
+  const formMd = new FormData()
+  formMd.append('file', new File(['# md导出\n\n正文'], 'md导出.md', { type: 'text/markdown' }))
+  formMd.append('categoryId', cats[0].id)
+  const mdDoc = (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: formMd }))).json()).data as { id: string }
+  const exp2 = await app.fetch(new Request(`http://127.0.0.1/api/library/${mdDoc.id}/export/docx`))
+  assert.equal(exp2.status, 200)
+  assert.equal((Buffer.from(await exp2.arrayBuffer())).subarray(0, 2).toString(), 'PK')
+
+  // 替换文件后编辑稿作废，重新从新文件导入
+  const form2 = new FormData()
+  const fresh = await md2docx('# 全新的第二版')
+  form2.append('file', new File([fresh], '季度报告.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))
+  const rep = await app.fetch(new Request(`http://127.0.0.1/api/library/${doc.id}/replace`, { method: 'POST', body: form2 }))
+  assert.equal(rep.status, 200)
+  const draft3 = (await call('GET', `/api/library/${doc.id}/draft`)).json!.data as { content: string; generated: boolean }
+  assert.equal(draft3.generated, true, '替换后应从新文件重新导入')
+  assert.ok(!draft3.content.includes('新增的一句'), '旧编辑稿不应残留')
+  assert.ok(draft3.content.includes('全新的第二版'))
+
+  await call('DELETE', `/api/library/${doc.id}`)
+  await call('DELETE', `/api/library/${mdDoc.id}`)
+})
+
 test('知识库：替换文件保留元数据、更新类型，旧文件入版本库', async () => {
   const cats = (await call('GET', '/api/library/categories')).json!.data as { id: string }[]
   const mk = (name: string, bytes: string) => {

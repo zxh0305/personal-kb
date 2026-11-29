@@ -12,6 +12,7 @@ import {
   PenLine,
   Play,
   Plus,
+  Presentation,
   RefreshCw,
   Star,
   X,
@@ -28,6 +29,8 @@ import { fmtBytes, fmtTime, fmtSizeLong } from '@/lib/format'
 import { renderMarkdown } from '@/lib/markdown'
 import { parsePptx, revokeMedia, type PptxSlide, type PptxEl } from '@/lib/pptx'
 import { prepareMarkdown } from '@/lib/md-prepare'
+import { slidesToOutline, parseOutline } from '@/lib/outline'
+import { outlineToPptxBlob } from '@/lib/pptxgen'
 import { useInvalidate } from '@/lib/queries'
 import { Link } from '@/App'
 
@@ -136,6 +139,10 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
   }
   const isTextExt = (ext: string) => ext === 'md' || ext === 'txt'
 
+  /* 在线编辑器切换：preview / Word 编辑稿 / PPT 大纲 */
+  const [editor, setEditor] = useState<'none' | 'word' | 'ppt'>('none')
+  useEffect(() => setEditor('none'), [doc.data?.id])
+
   return (
     <AppShell
       active="library"
@@ -174,6 +181,21 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
       actions={
         d ? (
           <>
+            {(d.ext === 'doc' || d.ext === 'docx') && (
+              <button className={`btn btn-ghost ${editor === 'word' ? '!border-brand !text-brand' : ''}`} onClick={() => setEditor(editor === 'word' ? 'none' : 'word')}>
+                <PenLine size={14} /> 编辑内容
+              </button>
+            )}
+            {(d.ext === 'ppt' || d.ext === 'pptx') && (
+              <button className={`btn btn-ghost ${editor === 'ppt' ? '!border-brand !text-brand' : ''}`} onClick={() => setEditor(editor === 'ppt' ? 'none' : 'ppt')}>
+                <Presentation size={14} /> 编辑大纲
+              </button>
+            )}
+            {(d.ext === 'md' || d.ext === 'txt') && (
+              <button className="btn btn-ghost" onClick={() => window.location.assign(`/api/library/${d.id}/export/docx`)} title="把这份 Markdown 转成排版完整的 Word 下载">
+                <Download size={14} /> 下载 Word
+              </button>
+            )}
             <button
               className="btn btn-ghost"
               onClick={() => replaceInputRef.current?.click()}
@@ -231,7 +253,13 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
       {d && (
         <div className="grid items-start gap-5 lg:grid-cols-[1fr_280px]">
           <section className="min-w-0">
-            <Viewer doc={d} />
+            {editor === 'word' && d ? (
+              <WordDraftEditor doc={d} onClose={() => setEditor('none')} />
+            ) : editor === 'ppt' && d ? (
+              <PptOutlineEditor doc={d} onClose={() => setEditor('none')} />
+            ) : (
+              <Viewer doc={d} />
+            )}
             <div className="mt-3 flex items-center justify-between px-1 text-[12px] text-ink-3">
               <button className="flex items-center gap-1 hover:text-brand" onClick={() => navigate('/library')}>
                 <ChevronLeft size={13} /> 返回知识库
@@ -413,7 +441,7 @@ function OfficeViewer({ doc }: { doc: DocumentDto }) {
       cancelled = true
       if (blobUrl) URL.revokeObjectURL(blobUrl)
     }
-  }, [doc.id])
+  }, [doc.id, doc.updatedAt])
 
   if (state.s === 'trying')
     return (
@@ -593,7 +621,7 @@ function DocxViewer({ doc }: { doc: DocumentDto }) {
     return () => {
       cancelled = true
     }
-  }, [doc.id, doc.ext])
+  }, [doc.id, doc.ext, doc.updatedAt])
 
   if (error) return <Unavailable message={error} />
   if (html === null)
@@ -897,12 +925,12 @@ function PptxViewer({ doc }: { doc: DocumentDto }) {
         if (!cancelled) setError((e as Error).message)
       }
     })()
-    return () => {
-      cancelled = true
-      revokeMedia(mediaRef.current)
-      mediaRef.current = []
-    }
-  }, [doc.id])
+  return () => {
+    cancelled = true
+    revokeMedia(mediaRef.current)
+    mediaRef.current = []
+  }
+}, [doc.id, doc.updatedAt])
 
   if (error) return <Unavailable message={error} />
   if (!slides) {
@@ -1053,7 +1081,7 @@ function TextViewer({ doc }: { doc: DocumentDto }) {
       .get<{ content: string }>(`/library/public/${doc.id}/text`)
       .then((r) => setText(r.content))
       .catch((e: Error) => setError(e.message))
-  }, [doc.id])
+  }, [doc.id, doc.updatedAt])
 
   const isMd = doc.ext === 'md'
   const readHtml = useMemo(() => {
@@ -1233,4 +1261,311 @@ function TextViewer({ doc }: { doc: DocumentDto }) {
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+}
+
+/* ---------- Word 编辑稿（mai_portal 模式：编辑 Markdown，导出时转成 Word） ---------- */
+
+function WordDraftEditor({ doc, onClose }: { doc: DocumentDto; onClose: () => void }) {
+  const toast = useToast()
+  const invalidate = useInvalidate()
+  const [draft, setDraft] = useState<string | null>(null)
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [imported, setImported] = useState(false)
+  const [showPreview, setShowPreview] = useState(true)
+  /** replace：用编辑稿替换原文档；close：有未保存修改时退出 */
+  const [confirmKind, setConfirmKind] = useState<'replace' | 'close' | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    api
+      .get<{ content: string; generated: boolean }>(`/library/${doc.id}/draft`)
+      .then((r) => {
+        if (cancelled) return
+        setDraft(r.content)
+        if (r.generated) setImported(true)
+      })
+      .catch((e: Error) => setError(e.message))
+    return () => {
+      cancelled = true
+    }
+  }, [doc.id])
+
+  const saveDraft = async () => {
+    if (draft === null || saving) return
+    setSaving(true)
+    try {
+      await api.put(`/library/${doc.id}/draft`, { content: draft })
+      setDirty(false)
+      toast.success('编辑稿已保存')
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  /** 导出 Word → 直接作为新文件替换原文档（replace 会自动留档旧文件） */
+  const replaceWithDraft = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      if (dirty) {
+        await api.put(`/library/${doc.id}/draft`, { content: draft! })
+        setDirty(false)
+      }
+      const res = await fetch(`/api/library/${doc.id}/export/docx`)
+      if (!res.ok) {
+        const j = (await res.json().catch(() => null)) as { error?: { message?: string } } | null
+        throw new Error(j?.error?.message ?? `导出失败（${res.status}）`)
+      }
+      const blob = await res.blob()
+      const form = new FormData()
+      form.append('file', new File([blob], `${doc.name}.docx`, { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))
+      await upload(`/library/${doc.id}/replace`, form)
+      toast.success('已按编辑稿重新排版并替换原文档（旧文件留档为历史版本）')
+      invalidate()
+      onClose()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+      setConfirmKind(null)
+    }
+  }
+
+  const tryClose = () => (dirty ? setConfirmKind('close') : onClose())
+
+  if (error) return <Unavailable message={error} />
+  if (draft === null)
+    return (
+      <div className="card min-h-[420px] p-8">
+        <LoadingBlock rows={8} label="正在从 Word 文件导入编辑稿…" />
+      </div>
+    )
+
+  const previewHtml = renderMarkdown(prepareMarkdown(draft))
+
+  return (
+    <div className="card overflow-hidden">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-3.5 py-2">
+        <button className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11.5px] text-ink-2 hover:border-brand hover:text-brand" onClick={tryClose}>
+          <ChevronLeft size={12} /> 返回预览
+        </button>
+        <span className="text-[12.5px] font-medium text-brand">Word 编辑稿</span>
+        {dirty && <span className="h-1.5 w-1.5 rounded-full bg-warn" title="有未保存的修改" />}
+        <span className="text-[11.5px] text-ink-3">{draft.length} 字符</span>
+        <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-ink-2">
+          <input type="checkbox" className="h-3.5 w-3.5 accent-[#3f7dfb]" checked={showPreview} onChange={(e) => setShowPreview(e.target.checked)} />
+          实时预览
+        </label>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <kbd className="hidden rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 sm:block">⌘S 保存</kbd>
+          <button className="btn btn-ghost !py-1 !text-[12px]" disabled={saving || !dirty} onClick={() => void saveDraft()}>
+            {saving ? '保存中…' : '保存草稿'}
+          </button>
+          <button className="btn btn-ghost !py-1 !text-[12px]" onClick={() => window.location.assign(`/api/library/${doc.id}/export/docx`)}>
+            <Download size={12} /> 下载 Word
+          </button>
+          <button className="btn btn-primary !py-1 !text-[12px]" disabled={busy} onClick={() => setConfirmKind('replace')}>
+            {busy ? '排版中…' : '替换原文档'}
+          </button>
+        </div>
+      </div>
+      {imported && (
+        <div className="border-b border-line bg-warn-soft px-4 py-2 text-[12px] text-[#8a6100] dark:text-warn">
+          已从原 Word 文件导入编辑稿：文字、表格、列表会保留；复杂版式（分栏、文本框、艺术字）会被简化。改完点「替换原文档」即可重新排版成 Word。
+        </div>
+      )}
+      <div className="grid lg:grid-cols-2 lg:divide-x lg:divide-line">
+        <textarea
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value)
+            setDirty(true)
+          }}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+              e.preventDefault()
+              void saveDraft()
+            }
+          }}
+          spellCheck={false}
+          placeholder="编辑稿内容…"
+          className="scrollbar-thin min-h-[560px] w-full resize-y bg-transparent p-8 font-mono text-[13.5px] leading-[1.8] text-ink outline-none placeholder:text-ink-3"
+          aria-label="Word 编辑稿"
+        />
+        {showPreview && (
+          <div className="scrollbar-thin min-h-[560px] overflow-auto bg-sunken/50 p-8">
+            <div className="md-body mx-auto max-w-[720px] text-[13.5px] leading-[1.85] text-ink" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+          </div>
+        )}
+      </div>
+      <ConfirmDialog
+        open={confirmKind === 'replace'}
+        title="按编辑稿替换原文档？"
+        message="会把当前编辑稿转成排版完整的 Word 文件，覆盖原来的文件（旧文件自动留档为历史版本，可随时恢复）。"
+        confirmLabel="替换"
+        busy={busy}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={() => void replaceWithDraft()}
+      />
+      <ConfirmDialog
+        open={confirmKind === 'close'}
+        title="放弃未保存的修改？"
+        message="编辑稿有未保存的修改，返回预览后修改仍在（可再次进入编辑器继续），但刷新页面后会丢失。"
+        confirmLabel="返回预览"
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={() => {
+          setConfirmKind(null)
+          onClose()
+        }}
+      />
+    </div>
+  )
+}
+
+/* ---------- PPT 大纲编辑（按大纲重新生成简洁版 PPT） ---------- */
+
+function PptOutlineEditor({ doc, onClose }: { doc: DocumentDto; onClose: () => void }) {
+  const toast = useToast()
+  const invalidate = useInvalidate()
+  const [text, setText] = useState<string | null>(null)
+  const [dirty, setDirty] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [confirmReplace, setConfirmReplace] = useState(false)
+  const [confirmClose, setConfirmClose] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const res = await fetch(`/api/library/public/${doc.id}/file`)
+        if (!res.ok) throw new Error(`读取失败（${res.status}）`)
+        const parsed = await parsePptx(await res.blob())
+        if (cancelled) return
+        // 只用文字大纲，图片等媒体立即释放
+        const urls: string[] = []
+        for (const s of parsed.slides) for (const el of s.els) if (el.kind === 'image') urls.push(el.src)
+        setText(slidesToOutline(parsed.slides))
+        revokeMedia(urls)
+      } catch (e) {
+        if (!cancelled) setError((e as Error).message)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [doc.id])
+
+  const tryClose = () => {
+    if (dirty) setConfirmClose(true)
+    else onClose()
+  }
+
+  const buildBlob = async (): Promise<Blob> => outlineToPptxBlob(parseOutline(text ?? ''))
+
+  const downloadPpt = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const blob = await buildBlob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${doc.name}.pptx`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 4000)
+      toast.success('已生成并下载新 PPT')
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const replaceWithOutline = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const blob = await buildBlob()
+      const form = new FormData()
+      form.append('file', new File([blob], `${doc.name}.pptx`, { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }))
+      await upload(`/library/${doc.id}/replace`, form)
+      toast.success('已按大纲生成新 PPT 并替换原文档（旧文件留档为历史版本）')
+      invalidate()
+      onClose()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+      setConfirmReplace(false)
+    }
+  }
+
+  if (error) return <Unavailable message={error} />
+  if (text === null)
+    return (
+      <div className="card min-h-[420px] p-8">
+        <LoadingBlock rows={6} label="正在读取 PPT 大纲…" />
+      </div>
+    )
+
+  return (
+    <div className="card overflow-hidden">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-3.5 py-2">
+        <button className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11.5px] text-ink-2 hover:border-brand hover:text-brand" onClick={tryClose}>
+          <ChevronLeft size={12} /> 返回预览
+        </button>
+        <span className="text-[12.5px] font-medium text-brand">PPT 大纲编辑</span>
+        {dirty && <span className="h-1.5 w-1.5 rounded-full bg-warn" title="有未应用的修改" />}
+        <span className="text-[11.5px] text-ink-3">{parseOutline(text).length} 页</span>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <button className="btn btn-ghost !py-1 !text-[12px]" disabled={busy} onClick={() => void downloadPpt()}>
+            <Download size={12} /> 下载 PPT
+          </button>
+          <button className="btn btn-primary !py-1 !text-[12px]" disabled={busy} onClick={() => setConfirmReplace(true)}>
+            {busy ? '生成中…' : '替换原文档'}
+          </button>
+        </div>
+      </div>
+      <div className="border-b border-line bg-warn-soft px-4 py-2 text-[12px] text-[#8a6100] dark:text-warn">
+        大纲编辑会按内容<b>重新生成一份简洁版 PPT</b>（统一的标题+要点版式），不保留原模板、图片与复杂排版；格式：`## 页标题` + 缩进要点。需要保留原排版时请用「替换文件」。
+      </div>
+      <textarea
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value)
+          setDirty(true)
+        }}
+        spellCheck={false}
+        placeholder={'## 1. 页标题\n- 要点\n  - 子要点'}
+        className="scrollbar-thin min-h-[540px] w-full resize-y bg-transparent p-8 font-mono text-[13.5px] leading-[1.8] text-ink outline-none placeholder:text-ink-3"
+        aria-label="PPT 大纲"
+      />
+      <ConfirmDialog
+        open={confirmReplace}
+        title="按大纲生成并替换原文档？"
+        message="会用当前大纲生成一份简洁版 PPT 覆盖原文件（原模板与图片不保留；旧文件自动留档为历史版本，可随时恢复）。"
+        confirmLabel="生成并替换"
+        busy={busy}
+        onCancel={() => setConfirmReplace(false)}
+        onConfirm={() => void replaceWithOutline()}
+      />
+      <ConfirmDialog
+        open={confirmClose}
+        title="放弃未应用的修改？"
+        message="大纲有未应用的修改，返回预览后修改仍在（可再次进入编辑器继续），但刷新页面后会丢失。"
+        confirmLabel="返回预览"
+        onCancel={() => setConfirmClose(false)}
+        onConfirm={() => {
+          setConfirmClose(false)
+          onClose()
+        }}
+      />
+    </div>
+  )
 }
