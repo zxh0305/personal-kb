@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { CheckSquare, CornerDownLeft, FileText, PenLine, Plus, Search } from 'lucide-react'
+import { CheckSquare, CornerDownLeft, FileText, PenLine, Plus, Search, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { parseQuickAdd } from '@zhiji/shared'
 import type { SearchResults } from '@zhiji/shared'
@@ -74,19 +74,34 @@ export function GlobalSearch() {
         e.preventDefault()
         setOpen(true)
       }
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') {
+        setOpen(false)
+        ;(document.activeElement as HTMLElement | null)?.blur()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
   useEffect(() => {
-    if (open) setTimeout(() => inputRef.current?.focus(), 30)
-    else {
+    if (!open) {
       setQ('')
       setCursor(0)
     }
   }, [open])
+
+  // ⌘K 时聚焦并全选；点击外部关闭
+  useEffect(() => {
+    if (!open) return
+    inputRef.current?.focus()
+    inputRef.current?.select()
+    const onDown = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
+  const rootRef = useRef<HTMLDivElement>(null)
 
   const [debounced, setDebounced] = useState('')
   useEffect(() => {
@@ -166,109 +181,106 @@ export function GlobalSearch() {
   ].filter((g) => g.rows.length)
 
   return (
-    <>
-      <button
-        onClick={() => setOpen(true)}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-line bg-card px-3 py-2 text-left text-[13px] text-ink-3 transition-colors hover:border-edge hover:text-ink-2 md:max-w-[320px]"
-        aria-label="搜索（⌘K）"
+    <div ref={rootRef} className="relative flex min-w-0 flex-1 justify-end">
+      {/* 输入框常驻：聚焦即激活，激活时向左拉宽占满导航栏 */}
+      <div
+        className={`flex items-center gap-2 rounded-[10px] border bg-card transition-[max-width,border-color,box-shadow] duration-200 ${
+          open ? 'max-w-[640px] flex-1 border-brand shadow-[0_0_0_3px_rgb(63_125_251/0.12)]' : 'max-w-[320px] flex-1 border-line hover:border-edge'
+        }`}
       >
-        <Search size={14} className="shrink-0" />
-        <span className="flex-1 truncate">搜索笔记、文档、待办…</span>
-        <kbd className="hidden rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 sm:block">⌘K</kbd>
-      </button>
+        <Search size={14} className={`ml-3 shrink-0 ${open ? 'text-brand' : 'text-ink-3'}`} />
+        <input
+          ref={inputRef}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onFocus={() => setOpen(true)}
+          onKeyDown={onKeyDown}
+          placeholder="搜索待办、笔记、文档…"
+          aria-label="搜索"
+          className="min-w-0 flex-1 bg-transparent py-2 text-[13.5px] text-ink outline-none placeholder:text-ink-3"
+        />
+        {open && q ? (
+          <button onMouseDown={(e) => e.preventDefault()} onClick={() => setQ('')} className="mr-2 rounded p-0.5 text-ink-3 hover:text-ink" aria-label="清空">
+            <X size={13} />
+          </button>
+        ) : (
+          <kbd className="mr-3 hidden rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 sm:block">⌘K</kbd>
+        )}
+      </div>
 
+      {/* 结果列表：紧贴输入框下方的浮层，不加全屏遮罩，页面保持可见可操作 */}
       {open && (
         <div
-          className="fixed inset-0 z-[120] flex items-start justify-center bg-[rgb(20_28_44/0.32)] px-4 pt-[12vh] backdrop-blur-[2px]"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setOpen(false)
-          }}
+          role="listbox"
+          aria-label="搜索结果"
+          className="rise-in absolute right-0 top-[calc(100%+6px)] z-[110] w-[min(640px,calc(100vw-32px))] overflow-hidden rounded-xl border border-edge bg-card shadow-[0_18px_50px_rgb(20_30_50/0.22)]"
         >
-          <div
-            role="dialog"
-            aria-label="全局搜索"
-            className="rise-in w-full max-w-[560px] overflow-hidden rounded-2xl border border-edge bg-card shadow-[0_28px_70px_rgb(20_30_50/0.26)]"
-          >
-            <div className="flex items-center gap-2.5 border-b border-line px-4">
-              <Search size={16} className="shrink-0 text-ink-3" />
-              <input
-                ref={inputRef}
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                onKeyDown={onKeyDown}
-                placeholder="搜索待办、笔记、文档…"
-                className="flex-1 bg-transparent py-3.5 text-[14px] outline-none placeholder:text-ink-3"
-              />
-              <button onClick={() => setOpen(false)} className="rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 hover:text-ink">
-                Esc
+          <div className="max-h-[56vh] overflow-y-auto scrollbar-thin p-2">
+          <div className="max-h-[52vh] overflow-y-auto scrollbar-thin p-2">
+            {capture && (
+              <button
+                onClick={() => void runCapture()}
+                className="mb-1 flex w-full items-center gap-2.5 rounded-lg bg-brand-soft px-3 py-2 text-left text-[13px] text-brand"
+              >
+                {capture.kind === 'todo' ? <Plus size={13} /> : <PenLine size={13} />}
+                <span className="min-w-0 flex-1 truncate">{capture.hint}</span>
+                <kbd className="rounded border border-brand/30 px-1.5 py-0.5 text-[10.5px]">Enter</kbd>
               </button>
-            </div>
-
-            <div className="max-h-[52vh] overflow-y-auto scrollbar-thin p-2">
-              {capture && (
-                <button
-                  onClick={() => void runCapture()}
-                  className="mb-1 flex w-full items-center gap-2.5 rounded-lg bg-brand-soft px-3 py-2 text-left text-[13px] text-brand"
-                >
-                  {capture.kind === 'todo' ? <Plus size={13} /> : <PenLine size={13} />}
-                  <span className="min-w-0 flex-1 truncate">{capture.hint}</span>
-                  <kbd className="rounded border border-brand/30 px-1.5 py-0.5 text-[10.5px]">Enter</kbd>
-                </button>
-              )}
-              {!debounced && !capture && (
-                <div className="px-3 pb-1 pt-3 text-center text-[12px] text-ink-3">
-                  搜索待办、笔记、文档名和 Markdown 正文
-                </div>
-              )}
-              {debounced && isFetching && !data && <div className="px-3 py-6 text-center text-[12.5px] text-ink-3">搜索中…</div>}
-              {debounced && data && flat.length === 0 && (
-                <div className="px-3 py-8 text-center text-[12.5px] text-ink-3">
-                  没有找到与「{debounced}」相关的内容
-                </div>
-              )}
-              {grouped.map((g) => (
-                <div key={g.kind} className="mb-1">
-                  <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[11px] text-ink-3">
-                    {g.icon}
-                    {g.label}
-                  </div>
-                  {g.rows.map((row) => {
-                    const idx = flat.indexOf(row)
-                    return (
-                      <button
-                        key={`${row.kind}-${'id' in row ? row.id : row.title}`}
-                        onMouseEnter={() => setCursor(idx)}
-                        onClick={() => {
-                          if (row.kind === 'action' && 'run' in row) {
-                            setOpen(false)
-                            ;(row as { run: () => void }).run()
-                          } else {
-                            go(row.href)
-                          }
-                        }}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                          idx === cursor ? 'bg-brand-soft' : 'hover:bg-raise'
-                        }`}
-                      >
-                        <span className={`min-w-0 flex-1 truncate text-[13px] ${idx === cursor ? 'text-brand' : 'text-ink'}`}>
-                          {row.title}
-                        </span>
-                        {'meta' in row && row.meta ? <span className="shrink-0 text-[11px] text-ink-3">{row.meta}</span> : null}
-                        {idx === cursor && <CornerDownLeft size={12} className="shrink-0 text-brand" />}
-                      </button>
-                    )
-                  })}
-                </div>
-              ))}
-            </div>
-
-            {flat.length > 0 && (
-              <div className="border-t border-line px-4 py-2 text-right text-[11px] text-ink-3">{flat.length} 条结果</div>
             )}
+            {!debounced && !capture && (
+              <div className="px-3 pb-1 pt-3 text-center text-[12px] text-ink-3">
+                搜索待办、笔记、文档名和 Markdown 正文
+              </div>
+            )}
+            {debounced && isFetching && !data && <div className="px-3 py-6 text-center text-[12.5px] text-ink-3">搜索中…</div>}
+            {debounced && data && flat.length === 0 && (
+              <div className="px-3 py-8 text-center text-[12.5px] text-ink-3">
+                没有找到与「{debounced}」相关的内容
+              </div>
+            )}
+            {grouped.map((g) => (
+              <div key={g.kind} className="mb-1">
+                <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[11px] text-ink-3">
+                  {g.icon}
+                  {g.label}
+                </div>
+                {g.rows.map((row) => {
+                  const idx = flat.indexOf(row)
+                  return (
+                    <button
+                      key={`${row.kind}-${'id' in row ? row.id : row.title}`}
+                      onMouseEnter={() => setCursor(idx)}
+                      onClick={() => {
+                        if (row.kind === 'action' && 'run' in row) {
+                          setOpen(false)
+                          ;(row as { run: () => void }).run()
+                        } else {
+                          go(row.href)
+                        }
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                        idx === cursor ? 'bg-brand-soft' : 'hover:bg-raise'
+                      }`}
+                    >
+                      <span className={`min-w-0 flex-1 truncate text-[13px] ${idx === cursor ? 'text-brand' : 'text-ink'}`}>
+                        {row.title}
+                      </span>
+                      {'meta' in row && row.meta ? <span className="shrink-0 text-[11px] text-ink-3">{row.meta}</span> : null}
+                      {idx === cursor && <CornerDownLeft size={12} className="shrink-0 text-brand" />}
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
           </div>
+
+          </div>
+          {flat.length > 0 && (
+            <div className="border-t border-line px-4 py-2 text-right text-[11px] text-ink-3">{flat.length} 条结果</div>
+          )}
         </div>
       )}
-    </>
+    </div>
   )
 }
 
