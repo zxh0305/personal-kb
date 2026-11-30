@@ -8,7 +8,6 @@ import { Dropdown, MenuItem, MenuDivider } from '@/components/Dropdown'
 import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/States'
 import { TodoRow } from '@/components/todo-ui'
 import { DueOnlyModal, EditTodoModal, QuickAddTodoModal, TodoListEditorModal } from '@/components/QuickAddTodo'
-import { QuickAddBar } from '@/components/QuickAddBar'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Modal, Field } from '@/components/Modal'
 import { useToast } from '@/components/Toast'
@@ -218,7 +217,6 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
   }, [query, todos.data])
 
   const allDoneCount = counts.data?.done ?? 0
-  const lastUsedList = localStorage.getItem('zhiji-last-list') ?? undefined
 
   /* ---------- 即将到来：按天分组 ---------- */
   const upcomingGroups = useMemo(() => {
@@ -366,11 +364,6 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
         </>
       }
     >
-      {/* 自然语言快速添加（Todoist Quick Add 模式） */}
-      <div className="mb-4">
-        <QuickAddBar defaultListId={listFilter ?? lastUsedList} />
-      </div>
-
       {/* Tab 筛选 */}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {VIEWS.map((v) => {
@@ -474,12 +467,13 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
                 </>
               ) : (
                 <Panel
-                  title={VIEWS.find((v) => v.key === view)?.label ?? '已逾期'}
+                  title={view === 'done' ? '已完成' : '待办'}
                   count={view === 'done' ? doneItems.length : openItems.length}
                   tone={view === 'done' ? 'green' : 'blue'}
                   empty={EMPTY[view] ?? EMPTY.today}
                   items={view === 'done' ? doneItems : openItems}
                   renderRow={renderRow}
+                  hideTitle
                 />
               )}
             </div>
@@ -533,6 +527,7 @@ function Panel({
   renderRow,
   footer,
   renderDraggableRow,
+  hideTitle,
 }: {
   title: string
   count: number
@@ -543,14 +538,18 @@ function Panel({
   /** 可拖拽版本（进行中面板）；传入则用它渲染 */
   renderDraggableRow?: (t: TodoDto) => React.ReactNode
   footer?: React.ReactNode
+  /** 与 Tab 标题重复时隐藏面板标题 */
+  hideTitle?: boolean
 }) {
   return (
     <section className="card overflow-hidden">
-      <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
-        <span className={`h-2 w-2 rounded-full ${tone === 'blue' ? 'bg-brand' : 'bg-ok'}`} />
-        <h2 className="text-[14px] font-semibold">{title}</h2>
-        <span className="rounded-full bg-chip px-2 py-px text-[11.5px] tabular-nums text-ink-2">{count}</span>
-      </div>
+      {!hideTitle && (
+        <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
+          <span className={`h-2 w-2 rounded-full ${tone === 'blue' ? 'bg-brand' : 'bg-ok'}`} />
+          <h2 className="text-[14px] font-semibold">{title}</h2>
+          <span className="rounded-full bg-chip px-2 py-px text-[11.5px] tabular-nums text-ink-2">{count}</span>
+        </div>
+      )}
       <div className="px-2 py-2">
         {items.length === 0 ? (
           <EmptyState title={empty.title} hint={empty.hint} icon={<CheckSquare size={20} />} />

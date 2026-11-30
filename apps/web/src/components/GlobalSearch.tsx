@@ -12,7 +12,7 @@ import { useInvalidate } from '@/lib/queries'
  * - 打开时聚焦，↑↓ 选择，Enter 跳转，Esc 关闭
  * - 输入 150ms 防抖后请求 /api/search，三类结果分组展示
  */
-export function GlobalSearch() {
+export function GlobalSearch({ openSignal }: { openSignal?: number } = {}) {
   const toast = useToast()
   const invalidate = useInvalidate()
   const [open, setOpen] = useState(false)
@@ -68,12 +68,16 @@ export function GlobalSearch() {
   const [cursor, setCursor] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
 
+  // 由父组件通过 openSignal 触发打开（⌘K 的全局监听在 AppShell 里）
   useEffect(() => {
+    if (!openSignal) return
+    setOpen(true)
+  }, [openSignal])
+
+  // Esc：收起并清空
+  useEffect(() => {
+    if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setOpen(true)
-      }
       if (e.key === 'Escape') {
         setOpen(false)
         ;(document.activeElement as HTMLElement | null)?.blur()
@@ -81,7 +85,7 @@ export function GlobalSearch() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [open])
 
   useEffect(() => {
     if (!open) {
