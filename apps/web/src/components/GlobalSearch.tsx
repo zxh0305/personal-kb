@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, CheckSquare, CornerDownLeft, FileText, LayoutGrid, Moon, PenLine, Plus, Search, Settings2, Sun } from 'lucide-react'
-import { getThemePref, setThemePref, type ThemePref } from '@/lib/theme'
+import { CheckSquare, CornerDownLeft, FileText, PenLine, Plus, Search } from 'lucide-react'
 import { api } from '@/lib/api'
 import { parseQuickAdd } from '@zhiji/shared'
 import type { SearchResults } from '@zhiji/shared'
@@ -103,28 +102,14 @@ export function GlobalSearch() {
     staleTime: 10_000,
   })
 
-  // 命令：无需输入即可执行（Linear 语义）；输入时按关键词过滤
+  // 命令：只保留和侧栏不重复的两个动作；输入时按关键词过滤
   const actions = useMemo(
     () => [
-      { kind: 'action' as const, icon: <Plus size={13} />, title: '新建待办', meta: 'T', run: () => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-todo' })) },
-      { kind: 'action' as const, icon: <PenLine size={13} />, title: '写笔记', meta: 'N', run: () => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-note' })) },
-      { kind: 'action' as const, icon: <LayoutGrid size={13} />, title: '上传文档', run: () => go('/library?upload=1') },
-      { kind: 'action' as const, icon: <CheckSquare size={13} />, title: '打开待办', run: () => go('/todos') },
-      { kind: 'action' as const, icon: <PenLine size={13} />, title: '打开笔记', run: () => go('/notes') },
-      { kind: 'action' as const, icon: <LayoutGrid size={13} />, title: '打开知识库', run: () => go('/library') },
-      { kind: 'action' as const, icon: <Settings2 size={13} />, title: '打开偏好设置', run: () => go('/settings') },
-      {
-        kind: 'action' as const,
-        icon: getThemePref() === 'dark' ? <Sun size={13} /> : <Moon size={13} />,
-        title: getThemePref() === 'dark' ? '切换到浅色外观' : '切换到深色外观',
-        run: () => {
-          setThemePref((getThemePref() === 'dark' ? 'light' : 'dark') as ThemePref)
-          window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'theme-changed' }))
-        },
-      },
+      { kind: 'action' as const, icon: <Plus size={13} />, title: '新建待办', run: () => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-todo' })) },
+      { kind: 'action' as const, icon: <PenLine size={13} />, title: '写笔记', run: () => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-note' })) },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [open],
+    [],
   )
 
   const flat = useMemo(() => {
@@ -211,7 +196,7 @@ export function GlobalSearch() {
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 onKeyDown={onKeyDown}
-                placeholder="搜索… ｜ t 内容 = 新建待办 ｜ n 标题 = 新建笔记"
+                placeholder="搜索待办、笔记、文档…"
                 className="flex-1 bg-transparent py-3.5 text-[14px] outline-none placeholder:text-ink-3"
               />
               <button onClick={() => setOpen(false)} className="rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 hover:text-ink">
@@ -231,9 +216,8 @@ export function GlobalSearch() {
                 </button>
               )}
               {!debounced && !capture && (
-                <div className="px-3 py-5 text-center text-[12.5px] text-ink-3">
-                  搜索或执行命令 · <kbd className="rounded border border-line px-1">↑</kbd>{' '}
-                  <kbd className="rounded border border-line px-1">↓</kbd> 选择 · <kbd className="rounded border border-line px-1">Enter</kbd> 执行
+                <div className="px-3 pb-1 pt-3 text-center text-[12px] text-ink-3">
+                  搜索待办、笔记、文档名和 Markdown 正文
                 </div>
               )}
               {debounced && isFetching && !data && <div className="px-3 py-6 text-center text-[12.5px] text-ink-3">搜索中…</div>}
@@ -279,12 +263,7 @@ export function GlobalSearch() {
             </div>
 
             {flat.length > 0 && (
-              <div className="flex items-center justify-between border-t border-line px-4 py-2 text-[11px] text-ink-3">
-                <span>{flat.length} 条结果</span>
-                <span className="flex items-center gap-1">
-                  查看全部 <ArrowRight size={11} />
-                </span>
-              </div>
+              <div className="border-t border-line px-4 py-2 text-right text-[11px] text-ink-3">{flat.length} 条结果</div>
             )}
           </div>
         </div>

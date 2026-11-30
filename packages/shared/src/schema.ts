@@ -304,6 +304,13 @@ export interface OverviewDto {
   todayTodos: TodoDto[]
   todayTodoCount: number
   dueSoonCount: number
+  /**
+   * 首页「需要关注」的待办：逾期 + 今天 + 未来 3 天 + 未设日期的（按此优先级排序）。
+   * 首页用它替代只看今天的 todayTodos——后者在待办没日期时永远为空，像"没加上"。
+   */
+  focusTodos: TodoDto[]
+  /** focusTodos 里逾期 + 今天的数量（真正紧急的） */
+  urgentCount: number
   recentNotes: NoteDto[]
   noteCount: number
   docCategories: { id: string; name: string; icon: string; meta: string; count: number }[]

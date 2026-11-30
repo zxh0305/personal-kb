@@ -102,9 +102,26 @@ export function appRoutes(db: Client, dataDir: string) {
        ORDER BY c.sort_order LIMIT 4`,
     )
 
+    // 首页关注列表：逾期/今天/未来3天/无日期，一次查出后按紧急度排序，最多 12 条
+    const focusRows = await db.execute(
+      `SELECT t.id, t.title, t.note, t.list_id, l.name AS list_name, t.priority, t.due_at,
+              t.done, t.completed_at, t.recurrence, t.created_at, t.updated_at
+       FROM todos t JOIN todo_lists l ON l.id = t.list_id
+       WHERE t.deleted_at IS NULL AND l.deleted_at IS NULL AND t.done = 0
+         AND (t.due_at IS NULL OR t.due_at < ?)
+       ORDER BY (t.due_at IS NULL) ASC, t.due_at ASC, (t.priority = 'high') DESC, t.created_at DESC
+       LIMIT 12`,
+      [startOfDayOf(now) + 4 * 86_400_000],
+    )
+    const focusTodos: TodoDto[] = focusRows.rows.map(toTodo)
+    const endOfToday = startOfDayOf(now) + 86_400_000
+    const urgentCount = focusTodos.filter((t) => t.dueAt != null && t.dueAt < endOfToday).length
+
     const data: OverviewDto = {
       timeZone: APP_TZ,
       weeklyCompleted: Number(weekDoneRow.rows[0].n),
+      focusTodos,
+      urgentCount,
       greeting: greeting(now, nickname),
       nickname,
       counts: {

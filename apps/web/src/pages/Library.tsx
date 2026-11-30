@@ -14,7 +14,6 @@ import {
   Minus,
   Plus,
   Search,
-  Star,
   UploadCloud,
   X,
 } from 'lucide-react'
@@ -56,7 +55,6 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   const toast = useToast()
   const invalidate = useInvalidate()
 
-  const starredOnly = query.get('filter') === 'starred'
   const [catId, setCatId] = useState<string | undefined>(() => query.get('cat') ?? undefined)
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<DocSort>('modified')
@@ -118,13 +116,12 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   const cats = useQuery({ queryKey: ['doc-categories'], queryFn: () => api.get<DocCategoryWithCount[]>('/library/categories') })
   const storage = useQuery({ queryKey: ['doc-storage'], queryFn: () => api.get<{ usedBytes: number; quotaBytes: number; docCount: number }>('/library/storage') })
   const docs = useQuery({
-    queryKey: ['docs', catId ?? '', debouncedQ, sort, starredOnly, extFilter ?? ''],
+    queryKey: ['docs', catId ?? '', debouncedQ, sort, extFilter ?? ''],
     queryFn: () => {
       const p = new URLSearchParams({ limit: '300', sort })
       if (extFilter) p.set('ext', extFilter)
       if (catId) p.set('categoryId', catId)
       if (debouncedQ) p.set('q', debouncedQ)
-      if (starredOnly) p.set('starred', 'true')
       return api.get<{ items: DocumentDto[]; total: number }>(`/library?${p}`)
     },
   })
@@ -229,13 +226,13 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
     return null
   }, [catId, cats.data])
 
-  const pageTitle = starredOnly ? '收藏' : currentCat?.name ?? '全部文档'
+  const pageTitle = currentCat?.name ?? '全部文档'
 
   return (
     <AppShell
-      active={starredOnly ? 'starred' : 'library'}
-      title={starredOnly ? '收藏' : '知识库'}
-      subtitle={starredOnly ? '星标过的文档，集中在这里。' : '把你的文档、PPT、资料按分类整理好，随用随查。'}
+      active="library"
+      title="知识库"
+      subtitle="把文档按文件夹归好，随时查看、编辑、用 AI 分析。"
       actions={
         <>
           <button className="btn btn-ghost" onClick={() => setCatModal(true)}>
@@ -269,13 +266,12 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
               </button>
             </div>
             <TreeItem
-              active={!catId && !starredOnly}
+              active={!catId}
               icon={<LayoutGrid size={13} />}
               label="全部文档"
               count={cats.data?.reduce((s, c) => s + c.count, 0)}
               onClick={() => {
                 setCatId(undefined)
-                if (starredOnly) navigate('/library')
               }}
             />
             {(cats.data ?? []).map((top) => (
@@ -287,7 +283,6 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                   count={top.count}
                   onClick={() => {
                     setCatId(top.id)
-                    if (starredOnly) navigate('/library')
                   }}
                   dragOver={dragOverCat === top.id}
                   onDragOver={(e) => {
@@ -334,7 +329,6 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                     count={c.count}
                     onClick={() => {
                       setCatId(c.id)
-                      if (starredOnly) navigate('/library')
                     }}
                     dragOver={dragOverCat === c.id}
                     onDragOver={(e) => {
@@ -361,7 +355,6 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
               </div>
             ))}
             <div className="my-2 h-px bg-line" />
-            <TreeItem active={starredOnly} icon={<Star size={13} />} label="我的收藏" onClick={() => navigate('/library?filter=starred')} />
             <TreeItem icon={<Trash2 size={13} />} label="回收站" onClick={() => navigate('/trash')} />
           </div>
 
@@ -475,7 +468,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                 </div>
               </div>
               <div className="ml-auto flex gap-2">
-                {(currentCat || starredOnly) && (
+                {currentCat && (
                   <button className="btn btn-ghost !py-[7px] !text-[12.5px]" onClick={() => navigate('/library')}>
                     <ChevronLeft size={13} /> 返回全部
                   </button>
@@ -491,7 +484,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
 
             {docs.data && docs.data.items.length === 0 && (
               <EmptyState
-                title={debouncedQ ? `没有找到与「${debouncedQ}」相关的文档` : starredOnly ? '还没有收藏文档' : '这里还没有文档'}
+                title={debouncedQ ? `没有找到与「${debouncedQ}」相关的文档` : '这里还没有文档'}
                 hint={debouncedQ ? '换个关键词，或上传新的文档。' : '支持 PDF / Word / PPT / Markdown / TXT，单文件不超过 50MB。'}
                 icon={<FileQuestion size={20} />}
                 action={
@@ -553,7 +546,6 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <span className="truncate font-medium text-ink group-hover:text-brand">{d.name}</span>
-                                {d.starred && <Star size={12} className="shrink-0 fill-warn text-warn" />}
                               </div>
                             </div>
                           </Link>
@@ -569,7 +561,6 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                         <td className="px-3 py-2">
                           <DocMenu
                             doc={d}
-                            onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
                             onRename={() => setRenaming(d)}
                             onReplace={() => {
                               setReplacing(d)
@@ -609,7 +600,6 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                       </div>
                       <DocMenu
                         doc={d}
-                        onStar={() => update.mutate({ id: d.id, patch: { starred: !d.starred } })}
                         onRename={() => setRenaming(d)}
                         onReplace={() => {
                           setReplacing(d)
@@ -661,7 +651,10 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
         open={newMdOpen}
         cats={cats.data ?? []}
         defaultCategoryId={catId}
-        onClose={() => setNewMdOpen(false)}
+        onClose={() => {
+          setNewMdOpen(false)
+          if (query.get('new')) navigate('/library')
+        }}
         onCreated={(id) => {
           setNewMdOpen(false)
           invalidate()
@@ -783,13 +776,11 @@ function TreeItem({
 
 function DocMenu({
   doc,
-  onStar,
   onRename,
   onReplace,
   onDelete,
 }: {
   doc: DocumentDto
-  onStar: () => void
   onRename: () => void
   onReplace: () => void
   onDelete: () => void
@@ -829,15 +820,6 @@ function DocMenu({
             }}
           >
             替换文件
-          </MenuItem>
-          <MenuItem
-            icon={<Star size={13} />}
-            onClick={() => {
-              close()
-              onStar()
-            }}
-          >
-            {doc.starred ? '取消收藏' : '收藏'}
           </MenuItem>
           <MenuItem
             onClick={() => {

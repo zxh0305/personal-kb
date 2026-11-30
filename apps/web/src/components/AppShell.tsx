@@ -3,9 +3,9 @@ import { getThemePref, setThemePref } from '@/lib/theme'
 import { Link } from '@/lib/router'
 import {
   ArrowRight,
+  Plus,
   BookOpen,
   CheckSquare,
-  Command,
   FileText,
   FileUp,
   Home,
@@ -14,18 +14,15 @@ import {
   Sun,
   Menu,
   PenLine,
-  RefreshCw,
   Settings2,
   Sparkles,
-  Star,
-  Trash2,
   X,
 } from 'lucide-react'
 import { useOverview, useSettings } from '@/lib/queries'
 import { fmtBytes } from '@/lib/format'
 import { GlobalSearch } from './GlobalSearch'
 
-export type NavKey = 'home' | 'todos' | 'notes' | 'library' | 'starred' | 'trash' | 'insights' | 'sync' | 'settings'
+export type NavKey = 'home' | 'todos' | 'notes' | 'library' | 'trash' | 'insights' | 'sync' | 'settings'
 
 const NAV: { key: NavKey; label: string; icon: typeof Home; href: string; countKey?: 'todos' | 'notes' }[] = [
   { key: 'home', label: '首页', icon: Home, href: '/' },
@@ -138,7 +135,6 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
         </div>
 
         <nav className="mt-3 flex flex-col gap-0.5">
-          <NavSection>工作台</NavSection>
           {NAV.map((item) => (
             <NavItem
               key={item.key}
@@ -150,22 +146,19 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
             />
           ))}
 
-          <NavSection>知识库</NavSection>
-          <NavItem href="/library" icon={<LayoutGrid size={16} strokeWidth={1.9} />} label="全部文档" active={active === 'library'} count={counts?.documents} />
-          <NavItem href="/library?filter=starred" icon={<Star size={16} strokeWidth={1.9} />} label="收藏" active={active === 'starred'} />
-          <NavItem href="/trash" icon={<Trash2 size={16} strokeWidth={1.9} />} label="回收站" active={active === 'trash'} />
+          <NavItem href="/library" icon={<LayoutGrid size={16} strokeWidth={1.9} />} label="文档" active={active === 'library'} count={counts?.documents} />
 
-          <NavSection>智能</NavSection>
           <NavItem href="/insights" icon={<Sparkles size={16} strokeWidth={1.9} />} label="AI 洞察" active={active === 'insights'} />
-
-          <NavSection>系统</NavSection>
-          <NavItem href="/sync" icon={<RefreshCw size={16} strokeWidth={1.9} />} label="同步设置" active={active === 'sync'} />
-          <NavItem href="/settings" icon={<Settings2 size={16} strokeWidth={1.9} />} label="偏好设置" active={active === 'settings'} />
         </nav>
 
-        {/* 本地存储（文档/笔记/待办计数已在导航与首页展示） */}
-        {overview && (
-          <div className="mt-5 border-t border-line pt-4">
+        {/* 底部组：设置 + 存储 + 用户，与上面的功能区分开 */}
+        <div className="mt-auto flex flex-col gap-3 pt-4">
+          <div className="border-t border-line" />
+          <nav className="flex flex-col gap-0.5">
+            <NavItem href="/settings" icon={<Settings2 size={16} strokeWidth={1.9} />} label="设置" active={active === 'settings' || active === 'sync'} />
+          </nav>
+
+          {overview && (
             <div className="rounded-[10px] bg-sunken px-3 py-2.5">
               <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-3">
                 <span>本地存储</span>
@@ -180,28 +173,28 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
                 />
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <div className="mt-auto flex items-center gap-2.5 border-t border-line px-2 pt-4">
-          <div className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-raise text-[12px] font-semibold text-ink-2">
-            {(settings?.nickname ?? '张')[0]}
+          <div className="flex items-center gap-2.5 border-t border-line px-2 pt-3.5">
+            <div className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-raise text-[12px] font-semibold text-ink-2">
+              {(settings?.nickname ?? '张')[0]}
+            </div>
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="truncate text-[12.5px] font-semibold">{settings?.nickname ?? '…'}</div>
+              <div className="text-[11px] text-ink-3">本地存储 · 已保存</div>
+            </div>
+            <button
+              className="shrink-0 rounded-lg p-1.5 text-ink-3 transition-colors hover:bg-raise hover:text-ink"
+              title={getThemePref() === 'dark' ? '切换浅色外观' : '切换深色外观'}
+              aria-label="切换外观"
+              onClick={() => {
+                setThemePref(getThemePref() === 'dark' ? 'light' : 'dark')
+                setThemeTick((t) => t + 1)
+              }}
+            >
+              {getThemePref() === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
           </div>
-          <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate text-[12.5px] font-semibold">{settings?.nickname ?? '…'}</div>
-            <div className="text-[11px] text-ink-3">本地存储 · 已保存</div>
-          </div>
-          <button
-            className="shrink-0 rounded-lg p-1.5 text-ink-3 transition-colors hover:bg-raise hover:text-ink"
-            title={getThemePref() === 'dark' ? '切换浅色外观' : '切换深色外观'}
-            aria-label="切换外观"
-            onClick={() => {
-              setThemePref(getThemePref() === 'dark' ? 'light' : 'dark')
-              setThemeTick((t) => t + 1)
-            }}
-          >
-            {getThemePref() === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-          </button>
         </div>
       </aside>
 
@@ -220,12 +213,11 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
               <Menu size={16} />
             </button>
             <GlobalSearch />
-            <div className="ml-auto flex items-center gap-2">
-              <span className="hidden items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1.5 text-[11.5px] text-ink-3 xl:flex">
-                <Command size={12} /> K
-                <span className="text-neutral">/</span>
-                <span>快速搜索</span>
-              </span>
+            <div className="ml-auto flex items-center gap-2 lg:hidden">
+              <NewMenu
+                onNewTodo={() => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-todo' }))}
+                onNewNote={() => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-note' }))}
+              />
             </div>
           </div>
         </header>
@@ -243,10 +235,6 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
       </div>
     </div>
   )
-}
-
-function NavSection({ children }: { children: ReactNode }) {
-  return <div className="px-2.5 pb-1.5 pt-3.5 text-[11px] tracking-[0.5px] text-ink-3">{children}</div>
 }
 
 function NavItem({
@@ -336,8 +324,15 @@ function NewMenuInner({
 
   return (
     <div ref={ref} className="relative">
-      <button className="btn btn-primary gap-1.5" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-haspopup="menu">
-        <span className="text-[15px] leading-none">＋</span> 新建
+      <button
+        className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-brand text-white shadow-[0_4px_12px_rgb(79_120_245/0.32)] transition-transform hover:scale-105 active:scale-95"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label="新建"
+        title="新建"
+      >
+        <Plus size={18} strokeWidth={2.4} />
       </button>
       {open && (
         <div

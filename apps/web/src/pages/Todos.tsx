@@ -16,10 +16,9 @@ import { api } from '@/lib/api'
 import { useInvalidate } from '@/lib/queries'
 
 const VIEWS = [
-  { key: 'open', label: '全部未完成' },
+  { key: 'open', label: '全部' },
   { key: 'today', label: '今天' },
   { key: 'upcoming', label: '即将到来' },
-  { key: 'overdue', label: '已逾期' },
   { key: 'done', label: '已完成' },
 ] as const
 type ViewKey = (typeof VIEWS)[number]['key']
@@ -28,7 +27,6 @@ const EMPTY: Record<ViewKey, { title: string; hint: string }> = {
   open: { title: '所有任务都完成了', hint: '在下面的输入框里写新的一条，回车即可保存。' },
   today: { title: '今天没有到期任务', hint: '「今天」包含今天到期的待办，以及已经逾期的待办。' },
   upcoming: { title: '近期没有安排', hint: '设置了截止时间的待办会按日期出现在这里。' },
-  overdue: { title: '没有逾期任务', hint: '保持这个状态。' },
   done: { title: '还没有完成的待办', hint: '勾选完成的任务会归档到这里。' },
 }
 
@@ -56,7 +54,8 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
   const [editing, setEditing] = useState<TodoDto | null>(null)
   const [dueTarget, setDueTarget] = useState<TodoDto | null>(null)
   const [deletingList, setDeletingList] = useState<TodoListWithCount | null>(null)
-  const [renamingList, setRenamingList] = useState<TodoListWithCount | null>(null)
+  /** 清单管理弹窗：新建 / 重命名换色 / 删除 集中在这里 */
+  const [manageOpen, setManageOpen] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<TodoDto | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
@@ -91,7 +90,7 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
     () => (data ? (isBoard ? data.done : view === 'done' ? data.all : data.all.filter((t) => t.done)) : []).filter((t) => !onlyHigh || t.priority === 'high'),
     [data, isBoard, view, onlyHigh],
   )
-  const showSplit = view === 'open'
+  const showSplit = false
 
   /** 键盘导航的可见顺序（与渲染一致） */
   const flatRows = useMemo(() => {
@@ -352,6 +351,14 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
                 >
                   ＋ 新建清单
                 </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    close()
+                    setManageOpen(true)
+                  }}
+                >
+                  ⚙ 管理清单
+                </MenuItem>
               </>
             )}
           </Dropdown>
@@ -421,7 +428,7 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
                     <div className="px-2 py-2">{g.items.map((t) => renderRow(t))}</div>
                   </section>
                 ))}
-                <p className="px-1 text-center text-[11.5px] text-ink-3">↑↓ 或 j/k 选择 · x 完成 · e 编辑 · 按 N 新建</p>
+                <p className="px-1 text-center text-[11.5px] text-ink-3">↑↓ 选择 · x 完成 · e 编辑</p>
               </div>
             )
           ) : (
@@ -467,10 +474,10 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
                 </>
               ) : (
                 <Panel
-                  title={VIEWS.find((v) => v.key === view)!.label}
+                  title={VIEWS.find((v) => v.key === view)?.label ?? '已逾期'}
                   count={view === 'done' ? doneItems.length : openItems.length}
                   tone={view === 'done' ? 'green' : 'blue'}
-                  empty={EMPTY[view]}
+                  empty={EMPTY[view] ?? EMPTY.today}
                   items={view === 'done' ? doneItems : openItems}
                   renderRow={renderRow}
                 />
@@ -478,47 +485,10 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
             </div>
           )}
           {flatRows.length > 0 && view !== 'upcoming' && (
-            <p className="mt-3 px-1 text-center text-[11.5px] text-ink-3">↑↓ 或 j/k 选择 · x 完成 · e 编辑 · 按 N 新建</p>
+            <p className="mt-3 px-1 text-center text-[11.5px] text-ink-3">↑↓ 选择 · x 完成 · e 编辑</p>
           )}
         </div>
       )}
-
-      {/* 清单管理 */}
-      <section className="card mt-5">
-        <div className="flex items-center justify-between px-5 pt-4">
-          <h2 className="text-[13.5px] font-semibold text-ink-2">我的清单</h2>
-          <button className="text-[12.5px] text-brand hover:underline" onClick={() => setListOpen(true)}>
-            ＋ 新建清单
-          </button>
-        </div>
-        <div className="flex flex-wrap gap-2 px-5 pb-5 pt-3">
-          {(lists.data ?? []).map((l) => (
-            <span key={l.id} className="group inline-flex items-center gap-2 rounded-full border border-line bg-card py-1 pl-2.5 pr-1 text-[12.5px]">
-              <span className="h-2 w-2 rounded-full" style={{ background: l.color }} />
-              <button className="hover:text-brand" onClick={() => setListFilter(listFilter === l.id ? undefined : l.id)}>
-                {l.isInbox ? '收件箱' : l.name}
-                <span className="ml-1 text-ink-3">{l.openCount}</span>
-              </button>
-              <button
-                aria-label={`重命名清单 ${l.name}`}
-                title={`重命名「${l.name}」`}
-                className="rounded-full p-1 text-ink-3 opacity-60 transition-[opacity,color,background] hover:bg-raise hover:text-brand focus-visible:text-brand group-hover:opacity-100"
-                onClick={() => setRenamingList(l)}
-              >
-                <Pencil size={12} />
-              </button>
-              <button
-                aria-label={`删除清单 ${l.name}`}
-                title={`删除清单「${l.name}」`}
-                className="rounded-full p-1 text-ink-3 opacity-60 transition-[opacity,color,background] hover:bg-danger-soft hover:text-danger focus-visible:text-danger group-hover:opacity-100"
-                onClick={() => setDeletingList(l)}
-              >
-                <Trash2 size={12} />
-              </button>
-            </span>
-          ))}
-        </div>
-      </section>
 
       <ConfirmDialog
         open={pendingDelete != null}
@@ -540,13 +510,11 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
           setDeletingList(null)
         }}
       />
-      <RenameListModal
-        list={renamingList}
-        onClose={() => setRenamingList(null)}
-        onSaved={() => {
-          setRenamingList(null)
-          invalidate()
-        }}
+      <ManageListsModal
+        open={manageOpen}
+        lists={lists.data ?? []}
+        onClose={() => setManageOpen(false)}
+        onChanged={() => invalidate()}
       />
       <QuickAddTodoModal open={addOpen} lists={lists.data ?? []} onClose={() => setAddOpen(false)} onCreated={() => invalidate()} />
       <EditTodoModal open={editing != null} todo={editing} lists={lists.data ?? []} onClose={() => setEditing(null)} onSaved={() => invalidate()} />
@@ -615,10 +583,14 @@ function RenameListModal({
     }
   }, [list])
 
+  const isNew = list?.id === ''
   const save = useMutation({
-    mutationFn: () => api.patch(`/todos/lists/${list!.id}`, { name: name.trim(), color }),
+    mutationFn: () =>
+      isNew
+        ? api.post('/todos/lists', { name: name.trim(), color })
+        : api.patch(`/todos/lists/${list!.id}`, { name: name.trim(), color }),
     onSuccess: () => {
-      toast.success('清单已更新')
+      toast.success(isNew ? '清单已创建' : '清单已更新')
       onSaved()
     },
     onError: (e: Error) => toast.error(e.message),
@@ -627,7 +599,7 @@ function RenameListModal({
   return (
     <Modal
       open={list != null}
-      title={list?.isInbox ? '收件箱设置' : '重命名清单'}
+      title={isNew ? '新建清单' : '重命名清单'}
       onClose={onClose}
       busy={save.isPending}
       width={380}
@@ -708,5 +680,87 @@ function DeleteListModal({
         </select>
       )}
     </ConfirmDialog>
+  )
+}
+
+/* ---------------- 清单管理 ---------------- */
+
+function ManageListsModal({
+  open,
+  lists,
+  onClose,
+  onChanged,
+}: {
+  open: boolean
+  lists: TodoListWithCount[]
+  onClose: () => void
+  onChanged: () => void
+}) {
+  const toast = useToast()
+  const invalidate = useInvalidate()
+  const [editing, setEditing] = useState<TodoListWithCount | null>(null)
+  const [deleting, setDeleting] = useState<TodoListWithCount | null>(null)
+
+  const remove = useMutation({
+    mutationFn: ({ id, moveTo }: { id: string; moveTo?: string }) =>
+      api.del(`/todos/lists/${id}${moveTo ? `?moveTo=${moveTo}` : ''}`),
+    onSuccess: () => {
+      toast.success('清单已删除')
+      setDeleting(null)
+      onChanged()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  return (
+    <>
+      <Modal
+        open={open}
+        title="管理清单"
+        onClose={onClose}
+        width={460}
+        footer={
+          <button className="btn btn-primary" onClick={() => setEditing({ id: '', name: '', color: '#3f7dfb', isInbox: false, openCount: 0, sortOrder: 0, createdAt: 0, updatedAt: 0 })}>
+            ＋ 新建清单
+          </button>
+        }
+      >
+        <ul className="flex flex-col divide-y divide-divider">
+          {lists.map((l) => (
+            <li key={l.id} className="flex items-center gap-3 py-2.5">
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: l.color }} />
+              <button className="min-w-0 flex-1 truncate text-left text-[13.5px] hover:text-brand" onClick={() => setEditing(l)}>
+                {l.isInbox ? '收件箱' : l.name}
+                <span className="ml-2 text-[11.5px] text-ink-3">{l.openCount} 项未完成</span>
+              </button>
+              {!l.isInbox && (
+                <button className="rounded p-1 text-ink-3 hover:bg-danger-soft hover:text-danger" onClick={() => setDeleting(l)} aria-label={`删除清单 ${l.name}`}>
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </Modal>
+
+      <RenameListModal
+        list={editing}
+        onClose={() => setEditing(null)}
+        onSaved={() => {
+          setEditing(null)
+          invalidate()
+          onChanged()
+        }}
+      />
+      <DeleteListModal
+        list={deleting}
+        lists={lists}
+        onClose={() => setDeleting(null)}
+        onConfirm={(moveTo) => {
+          if (deleting) remove.mutate({ id: deleting.id, moveTo })
+          setDeleting(null)
+        }}
+      />
+    </>
   )
 }

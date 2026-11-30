@@ -7,7 +7,6 @@ const TodosPage = lazy(() => import('./pages/Todos').then((m) => ({ default: m.T
 const NotesPage = lazy(() => import('./pages/Notes').then((m) => ({ default: m.NotesPage })))
 const LibraryPage = lazy(() => import('./pages/Library').then((m) => ({ default: m.LibraryPage })))
 const DocPage = lazy(() => import('./pages/Doc').then((m) => ({ default: m.DocPage })))
-const SyncPage = lazy(() => import('./pages/Sync').then((m) => ({ default: m.SyncPage })))
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })))
 const TrashPage = lazy(() => import('./pages/Trash').then((m) => ({ default: m.TrashPage })))
 const InsightsPage = lazy(() => import('./pages/Insights').then((m) => ({ default: m.InsightsPage })))
@@ -19,8 +18,7 @@ const TITLES: Record<string, string> = {
   '/library': '知识库 · 知记',
   '/trash': '回收站 · 知记',
   '/insights': 'AI 洞察 · 知记',
-  '/sync': '同步设置 · 知记',
-  '/settings': '偏好设置 · 知记',
+  '/settings': '设置 · 知记',
 }
 
 function PageFallback() {
@@ -34,8 +32,21 @@ function PageFallback() {
   )
 }
 
+/** 旧路径 → 新路径：同步纠正地址栏，再按新路径渲染（避免副作用重定向造成的空白帧） */
+const PATH_ALIASES: Record<string, string> = { '/sync': '/settings' }
+function useAliasPath(path: string): string {
+  const target = PATH_ALIASES[path]
+  if (target) {
+    window.history.replaceState({}, '', target + window.location.search)
+    return target
+  }
+  return path
+}
+
 export function App() {
-  const { path, navigate, query } = useRoute()
+  const route = useRoute()
+  const path = useAliasPath(route.path)
+  const { navigate, query } = route
 
   useEffect(() => {
     document.title = path.startsWith('/docs/') ? '阅读 · 知记' : (TITLES[path] ?? '知记')
@@ -49,7 +60,6 @@ export function App() {
     if (path.startsWith('/docs/')) return <DocPage id={path.slice('/docs/'.length)} navigate={navigate} />
     if (path === '/trash') return <TrashPage navigate={navigate} />
     if (path === '/insights') return <InsightsPage navigate={navigate} />
-    if (path === '/sync') return <SyncPage navigate={navigate} />
     if (path === '/settings') return <SettingsPage navigate={navigate} />
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-ink-2">

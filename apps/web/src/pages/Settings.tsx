@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { Clock, Database, FolderOpen, Gauge, Keyboard, Monitor, Moon, Sun, User } from 'lucide-react'
+import { Check, Copy, Database, FolderOpen, Gauge, Keyboard, Monitor, Moon, Sun, Trash2, User } from 'lucide-react'
 import { getThemePref, setThemePref, type ThemePref } from '@/lib/theme'
 import { AppShell } from '@/components/AppShell'
 import { useToast } from '@/components/Toast'
 import { api } from '@/lib/api'
 import { fmtBytes } from '@/lib/format'
 import { useInvalidate, useOverview, useSettings } from '@/lib/queries'
+import { Link } from '@/lib/router'
 
-export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
+/**
+ * 设置：一个页面装完外观、个人信息、AI 模型、数据与备份、回收站、快捷键。
+ * 原来的「同步设置」页合并进来（它只是一段说明 + 一个备份命令）。
+ */
+export function SettingsPage(_: { navigate: (to: string) => void }) {
   const toast = useToast()
   const invalidate = useInvalidate()
   const settings = useSettings()
@@ -41,8 +46,8 @@ export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
   return (
     <AppShell
       active="settings"
-      title="偏好设置"
-      subtitle="称呼、存储配额与数据位置。所有设置都保存在本地。"
+      title="设置"
+      subtitle="外观、称呼、AI 模型、数据备份都在这里。所有设置只保存在本机。"
       actions={
         <button className="btn btn-primary" disabled={!dirty || !nickname.trim() || quotaInvalid || save.isPending} onClick={() => save.mutate()}>
           {save.isPending ? '保存中…' : dirty ? (quotaInvalid ? '配额无效' : '保存修改') : '已保存'}
@@ -53,19 +58,13 @@ export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
       <div className="flex flex-col gap-5">
         <section className="card p-6">
           <h2 className="card-title mb-4 flex items-center gap-2">
-            <Sun size={15} className="text-brand" /> 外观
+            <Sun size={15} className="text-brand" /> 外观与个人信息
           </h2>
           <AppearancePicker />
-          <div className="mt-4 border-t border-dashed border-line pt-4">
-            <h2 className="card-title flex items-center gap-2">
-              <User size={15} className="text-brand" /> 个人信息
-            </h2>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <div>
               <label className="field-label">称呼（用于首页问候）</label>
               <input className="input" maxLength={20} value={nickname} onChange={(e) => setNickname(e.target.value)} />
-              <p className="mt-1.5 text-[11.5px] text-ink-3">例如「张先生」；首页会根据当前时间显示「早上好 / 下午好 / 晚上好」。</p>
             </div>
             <div>
               <label className="field-label flex items-center gap-1">
@@ -81,28 +80,58 @@ export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
                 onChange={(e) => setQuota(e.target.value)}
               />
               <p className={`mt-1.5 text-[11.5px] ${quotaInvalid ? 'text-danger' : 'text-ink-3'}`}>
-                {quotaInvalid ? '请输入 1 到 1000 之间的整数（GB）' : '只用于知识库的存储进度条展示，不会限制上传。'}
+                {quotaInvalid ? '请输入 1 到 1000 之间的整数' : '只用于存储进度条展示，不会限制上传'}
               </p>
             </div>
           </div>
         </section>
 
         <section className="card p-6">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="card-title flex items-center gap-2">
+              <Database size={15} className="text-brand" /> AI 模型
+            </h2>
+            <Link to="/insights" className="link-more">
+              打开 AI 洞察 →
+            </Link>
+          </div>
+          <p className="text-[12.5px] leading-relaxed text-ink-3">
+            AI 洞察用的是你自己的大模型账号（默认 DeepSeek）。API Key 与模型设置在「AI 洞察」页右上角「模型设置」里，不在这里重复。
+          </p>
+        </section>
+
+        <section className="card p-6">
           <h2 className="card-title mb-4 flex items-center gap-2">
-            <Database size={15} className="text-brand" /> 数据
+            <FolderOpen size={15} className="text-brand" /> 数据与备份
           </h2>
           <div className="flex flex-col gap-3">
             <Row icon={<FolderOpen size={14} />} label="数据目录" value={settings.data?.dataDir ?? '…'} mono />
             <Row
               icon={<Gauge size={14} />}
-              label="当前使用"
-              value={overview ? `${fmtBytes(overview.storage.usedBytes)}（${overview.storage.docCount} 个文件）` : '…'}
+              label="已使用"
+              value={overview ? `${fmtBytes(overview.storage.usedBytes)}（${overview.storage.docCount} 个文档）` : '…'}
             />
-            <Row icon={<Clock size={14} />} label="备份" value="在「同步设置 → 备份与恢复」查看命令" />
           </div>
-          <button className="btn btn-ghost mt-4" onClick={() => navigate('/sync')}>
-            打开同步设置
-          </button>
+          <p className="mt-4 text-[12.5px] leading-relaxed text-ink-2">
+            所有数据都在上面这个目录里（一个 SQLite 文件 + 文档文件夹）。整个复制走就是完整备份；也可以用命令打包：
+          </p>
+          <CodeBlock lines={['pnpm backup', '# 产物：backups/zhiji-YYYYmmdd-HHMMSS.tar.gz', '# 恢复：停掉服务 → 解压覆盖 data/ → 重新启动']} />
+          <p className="mt-3 text-[12px] leading-relaxed text-ink-3">
+            想在手机上看？以 <code className="rounded bg-raise px-1 py-0.5">HOST=0.0.0.0 pnpm start</code> 启动后，同一 Wi-Fi 下访问{' '}
+            <code className="rounded bg-raise px-1 py-0.5">http://电脑IP:8787</code>。注意此时没有登录保护，只在可信网络使用。
+          </p>
+        </section>
+
+        <section className="card p-6">
+          <div className="flex items-center justify-between">
+            <h2 className="card-title flex items-center gap-2">
+              <Trash2 size={15} className="text-brand" /> 回收站
+            </h2>
+            <Link to="/trash" className="link-more">
+              打开回收站 →
+            </Link>
+          </div>
+          <p className="mt-2 text-[12.5px] leading-relaxed text-ink-3">删除的文档与笔记会保留在回收站，可随时恢复或彻底删除。</p>
         </section>
 
         <section className="card p-6">
@@ -111,16 +140,16 @@ export function SettingsPage({ navigate }: { navigate: (to: string) => void }) {
           </h2>
           <div className="grid gap-2 sm:grid-cols-2">
             {[
-              ['⌘ K / Ctrl K', '全局搜索'],
-              ['T', '新建待办（首页）'],
-              ['N', '新建笔记 / 待办'],
-              ['⌘ S / Ctrl S', '保存笔记'],
-              ['Esc', '关闭弹层 / 搜索'],
-              ['↑ ↓ Enter', '搜索中移动与打开'],
+              ['⌘ K', '全局搜索；输入「t 内容」直接建待办，「n 标题」直接建笔记'],
+              ['T', '新建待办'],
+              ['N', '新建笔记'],
+              ['⌘ S', '保存（笔记 / 文档编辑器）'],
+              ['Esc', '关闭弹层 / 退出播放'],
+              ['g 然后 t / n / l', '跳到待办 / 笔记 / 知识库'],
             ].map(([k, v]) => (
-              <div key={k} className="flex items-center justify-between rounded-lg bg-sunken px-3 py-2 text-[12.5px]">
+              <div key={k} className="flex items-center justify-between gap-3 rounded-lg bg-sunken px-3 py-2 text-[12.5px]">
                 <span className="text-ink-2">{v}</span>
-                <kbd className="rounded border border-line bg-card px-1.5 py-0.5 text-[11px] text-ink-2">{k}</kbd>
+                <kbd className="shrink-0 rounded border border-line bg-card px-1.5 py-0.5 text-[11px] text-ink-2">{k}</kbd>
               </div>
             ))}
           </div>
@@ -169,6 +198,34 @@ function Row({ icon, label, value, mono }: { icon: React.ReactNode; label: strin
         {label}
       </span>
       <span className={`min-w-0 break-all text-right text-ink ${mono ? 'font-mono text-[11.5px]' : ''}`}>{value}</span>
+    </div>
+  )
+}
+
+function CodeBlock({ lines }: { lines: string[] }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="relative mt-2 overflow-hidden rounded-xl bg-[#1e2431]">
+      <pre className="overflow-x-auto scrollbar-thin px-4 py-3.5 text-[12px] leading-relaxed text-[#d6deeb]">
+        {lines.map((l, i) => (
+          <div key={i}>
+            <span className="mr-3 select-none text-[#5c6a85]">{l.startsWith('#') ? ' ' : '$'}</span>
+            {l}
+          </div>
+        ))}
+      </pre>
+      <button
+        className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-md bg-card/10 px-2 py-1 text-[11px] text-white/80 hover:bg-card/20"
+        onClick={() => {
+          navigator.clipboard.writeText('pnpm backup').then(() => {
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1500)
+          })
+        }}
+      >
+        {copied ? <Check size={11} /> : <Copy size={11} />}
+        {copied ? '已复制' : '复制'}
+      </button>
     </div>
   )
 }

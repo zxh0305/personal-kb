@@ -16,7 +16,6 @@ import {
   Presentation,
   RefreshCw,
   Sparkles,
-  Star,
   X,
 } from 'lucide-react'
 import type { AiAnalysisKind, DocVersionDto, DocumentDto } from '@zhiji/shared'
@@ -65,25 +64,6 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
     if (!doc.data) return
     api.post(`/library/${doc.data.id}/view`).then(() => invalidate()).catch(() => {})
   }, [doc.data?.id])
-
-  const [starred, setStarred] = useState<boolean | null>(null)
-  useEffect(() => {
-    setStarred(doc.data?.starred ?? null)
-  }, [doc.data?.starred])
-
-  const toggleStar = async () => {
-    if (!doc.data || starred === null) return
-    const next = !starred
-    setStarred(next)
-    try {
-      await api.patch(`/library/${doc.data.id}`, { starred: next })
-      toast.success(next ? '已收藏' : '已取消收藏')
-      invalidate()
-    } catch (e) {
-      setStarred(!next)
-      toast.error((e as Error).message)
-    }
-  }
 
   const d = doc.data
   const cats = d ? d.categoryPath.split(' / ') : []
@@ -218,9 +198,6 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
             </button>
             <button className="btn btn-ghost" onClick={() => setDownload(d)}>
               <Download size={14} /> 下载
-            </button>
-            <button className={`btn btn-ghost ${starred ? '!border-warn/40 !text-warn' : ''}`} onClick={toggleStar}>
-              <Star size={14} className={starred ? 'fill-warn' : ''} /> {starred ? '已收藏' : '收藏'}
             </button>
             <button className="btn btn-primary" onClick={() => openInApp(d)}>
               <ArrowUpRight size={15} /> 用其它应用打开

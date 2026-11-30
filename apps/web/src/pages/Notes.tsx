@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { FolderPlus, PenLine, Plus, Star, Trash2 } from 'lucide-react'
+import { FolderPlus, PenLine, Plus, Trash2 } from 'lucide-react'
 import { NOTE_CATEGORY_STYLE, type NoteCategory, type NoteDto, type NoteFolderDto } from '@zhiji/shared'
 import { AppShell, NewMenu } from '@/components/AppShell'
 import { Dropdown, MenuItem, MenuDivider } from '@/components/Dropdown'
@@ -27,7 +27,6 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
   const [folderId, setFolderId] = useState<string | undefined>(() => query.get('cat') ?? undefined)
   const [category, setCategory] = useState<NoteCategory | undefined>()
   const [q, setQ] = useState('')
-  const [starredOnly, setStarredOnly] = useState(false)
   const [editorOpen, setEditorOpen] = useState(query.get('new') === '1')
   const [editing, setEditing] = useState<NoteDto | null>(null)
   const [folderModal, setFolderModal] = useState(false)
@@ -49,13 +48,12 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
     queryFn: () => api.get<{ name: NoteCategory; color: string; soft: string; count: number }[]>('/notes/categories/meta'),
   })
   const notes = useQuery({
-    queryKey: ['notes', 'list', folderId ?? '', category ?? '', debouncedQ, starredOnly],
+    queryKey: ['notes', 'list', folderId ?? '', category ?? '', debouncedQ],
     queryFn: () => {
       const p = new URLSearchParams({ limit: '200' })
       if (folderId) p.set('folderId', folderId)
       if (category) p.set('category', category)
       if (debouncedQ) p.set('q', debouncedQ)
-      if (starredOnly) p.set('starred', 'true')
       return api.get<{ items: NoteDto[]; total: number }>(`/notes?${p}`)
     },
   })
@@ -67,12 +65,6 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
     const hit = notes.data.items.find((n) => n.id === id)
     if (hit) setEditing(hit)
   }, [query, notes.data])
-
-  const star = useMutation({
-    mutationFn: (n: NoteDto) => api.patch(`/notes/${n.id}`, { starred: !n.starred }),
-    onSuccess: () => invalidate(),
-    onError: (e: Error) => toast.error(e.message),
-  })
 
   const remove = useMutation({
     mutationFn: (id: string) => api.del(`/notes/${id}`),
@@ -177,13 +169,12 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
             </button>
           </div>
           <FolderItem
-            active={!folderId && !starredOnly}
+            active={!folderId}
             icon={<PenLine size={13} />}
             label="全部笔记"
             count={folders.data ? (notes.data && !folderId && !category && !debouncedQ ? notes.data.total : totalCount) : undefined}
             onClick={() => {
               setFolderId(undefined)
-              setStarredOnly(false)
             }}
           />
           {tops.map((f) => (
@@ -195,7 +186,6 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
                 count={f.count}
                 onClick={() => {
                   setFolderId(f.id)
-                  setStarredOnly(false)
                 }}
                 onDelete={() => setPendingDelete({ kind: 'folder', id: f.id, name: f.name, parentId: null })}
               />
@@ -211,7 +201,6 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
                     count={c.count}
                     onClick={() => {
                       setFolderId(c.id)
-                      setStarredOnly(false)
                     }}
                     onDelete={() => setPendingDelete({ kind: 'folder', id: c.id, name: c.name, parentId: f.id })}
                   />
@@ -220,15 +209,6 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
           ))}
 
           <div className="my-2 h-px bg-line" />
-          <FolderItem
-            active={starredOnly}
-            icon={<Star size={13} />}
-            label="星标笔记"
-            onClick={() => {
-              setStarredOnly(true)
-              setFolderId(undefined)
-            }}
-          />
           <button
             className="mt-1 flex w-full items-center gap-2 rounded-[9px] px-2.5 py-2 text-[13px] text-ink-3 transition-colors hover:bg-raise hover:text-brand"
             onClick={() => setFolderModal(true)}
@@ -241,7 +221,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
         <section className="min-w-0">
           <div className="mb-3.5 flex flex-wrap items-center gap-2.5">
             <div className="flex items-baseline gap-2">
-              <h2 className="text-[15px] font-semibold">{starredOnly ? '星标笔记' : folderName}</h2>
+              <h2 className="text-[15px] font-semibold">{folderName}</h2>
               <span className="text-[12px] text-ink-3">{notes.data?.total ?? 0} 条</span>
             </div>
             {selected.size > 0 && (
@@ -256,32 +236,21 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
               </div>
             )}
             <div className="ml-auto flex flex-wrap items-center gap-2">
-              <SearchBox value={q} onChange={setQ} placeholder="搜索标题或内容…" className="w-[190px]" autoFocus={false} />
-              <Dropdown
-                label="批量移动"
-                triggerClassName="btn btn-ghost !py-[7px] !text-[12.5px]"
-                trigger={
-                  <>
-                    批量移动 <span className="opacity-50">▾</span>
-                  </>
-                }
-              >
-                {(close) => (
-                  <MenuItem
-                    onClick={() => {
-                      close()
-                      setMoveModal(true)
-                    }}
-                  >
-                    把当前列表移动到…
-                  </MenuItem>
-                )}
-              </Dropdown>
+              {(notes.data?.total ?? 0) > 0 && (
+                <SearchBox value={q} onChange={setQ} placeholder="搜索标题或内容…" className="w-[190px]" autoFocus={false} />
+              )}
+              {selected.size > 0 && (
+                <button className="btn btn-ghost !py-[7px] !text-[12.5px]" onClick={() => setMoveModal(true)}>
+                  移动到文件夹…
+                </button>
+              )}
             </div>
           </div>
 
-          {/* 分类 chips */}
+          {/* 分类标签筛选（文件夹是主要组织方式，分类是可选属性） */}
+          {(notes.data?.total ?? 0) > 0 && (
           <div className="mb-4 flex flex-wrap items-center gap-1.5">
+            <span className="mr-0.5 text-[11.5px] text-ink-3">标签</span>
             <button
               onClick={() => setCategory(undefined)}
               className={`rounded-full border px-3 py-1 text-[12px] transition-colors ${
@@ -309,12 +278,13 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
                     className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle"
                     style={{ background: active ? 'var(--color-card)' : style.color }}
                   />
-                  {c}
+                  {c === '碎片' ? '未分类' : c}
                   {n ? <span className={active ? 'ml-1 opacity-80' : 'ml-1 text-ink-3'}>{n}</span> : null}
                 </button>
               )
             })}
           </div>
+          )}
 
           {notes.error && <ErrorBlock message={(notes.error as Error).message} onRetry={() => notes.refetch()} />}
           {notes.isLoading && <SkeletonCards count={6} />}
@@ -322,14 +292,8 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
           {notes.data && notes.data.items.length === 0 && (
             <div className="card">
               <EmptyState
-                title={debouncedQ ? `没有找到与「${debouncedQ}」相关的笔记` : starredOnly ? '还没有星标笔记' : '这里还没有笔记'}
-                hint={
-                  debouncedQ
-                    ? '换个关键词试试，或者新建一条笔记。'
-                    : starredOnly
-                      ? '在笔记卡片右上角点星标，重要的内容就会出现在这里。'
-                      : '笔记支持 Markdown。按 N 键可以随时新建。'
-                }
+                title={debouncedQ ? `没有找到与「${debouncedQ}」相关的笔记` : '这里还没有笔记'}
+                hint={debouncedQ ? '换个关键词试试，或者新建一条笔记。' : '笔记支持 Markdown。按 N 键可以随时新建。'}
                 icon={<PenLine size={20} />}
                 action={
                   <button className="btn btn-primary" onClick={openNew}>
@@ -356,7 +320,6 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
                     })
                   }
                   onOpen={() => setEditing(n)}
-                  onStar={() => star.mutate(n)}
                   onDelete={() => setPendingDelete({ kind: 'note', id: n.id, name: n.title, parentId: null })}
                 />
               ))}
@@ -424,10 +387,11 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
       <BulkMoveModal
         open={moveModal}
         folders={folders.data ?? []}
-        ids={notes.data?.items.map((n) => n.id) ?? []}
+        ids={[...selected]}
         onClose={() => setMoveModal(false)}
         onMoved={() => {
           setMoveModal(false)
+          setSelected(new Set())
           invalidate()
         }}
       />
@@ -485,14 +449,12 @@ function NoteCard({
   selected,
   onSelect,
   onOpen,
-  onStar,
   onDelete,
 }: {
   note: NoteDto
   selected: boolean
   onSelect: () => void
   onOpen: () => void
-  onStar: () => void
   onDelete: () => void
 }) {
   const style = NOTE_CATEGORY_STYLE[note.category]
@@ -511,9 +473,11 @@ function NoteCard({
         onClick={(e) => e.stopPropagation()}
       />
       <div className="relative z-10 mb-2 flex items-center gap-1.5">
-        <span className="tag" style={{ background: style.soft, color: style.color }}>
-          {note.category}
-        </span>
+        {note.category !== '碎片' && (
+          <span className="tag" style={{ background: style.soft, color: style.color }}>
+            {note.category}
+          </span>
+        )}
         {note.folderName && <span className="tag bg-chip text-ink-2">{note.folderName}</span>}
       </div>
       <h3 className="relative z-10 line-clamp-2 text-[14px] font-semibold leading-snug transition-colors group-hover:text-brand">{note.title}</h3>
@@ -533,19 +497,6 @@ function NoteCard({
           </button>
         </div>
       </div>
-      <button
-        className={`absolute right-3 top-3 z-20 rounded-md p-1 transition-colors hover:bg-raise ${
-          note.starred ? 'text-warn' : 'text-neutral opacity-0 group-hover:opacity-100 max-sm:opacity-100'
-        }`}
-        onClick={(e) => {
-          e.stopPropagation()
-          onStar()
-        }}
-        aria-label={note.starred ? '取消星标' : '加入星标'}
-        aria-pressed={note.starred}
-      >
-        <Star size={15} className={note.starred ? 'fill-warn' : ''} />
-      </button>
     </article>
   )
 }
@@ -708,7 +659,7 @@ export function NoteEditorModal({
                     : { background: 'var(--color-card)', borderColor: 'var(--color-line)', color: 'var(--color-ink-2)' }
                 }
               >
-                {c}
+                {c === '碎片' ? '未分类' : c}
               </button>
             )
           })}
@@ -966,7 +917,7 @@ function BulkMoveModal({
       }
     >
       <p className="mb-3 text-[12.5px] leading-relaxed text-ink-3">
-        当前列表共 <b className="text-ink">{ids.length}</b> 条笔记。注意：这一步会移动当前列表里<b>所有</b>笔记，包括筛选后隐藏的。
+        将把勾选的 <b className="text-ink">{ids.length}</b> 条笔记移动到指定文件夹。
       </p>
       <Field label="目标文件夹">
         <select className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
