@@ -280,10 +280,24 @@ export function docRoutes(db: Client, docsDir: string) {
 
   app.patch('/categories/:id', async (c) => {
     const id = c.req.param('id')
-    const input = parse(DocCategoryPatch, await c.req.json().catch(() => ({})))
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+    const input = parse(DocCategoryPatch, rawBody)
+    const requestBodyHadParent = Object.prototype.hasOwnProperty.call(rawBody, 'parentId')
     const cur = await db.execute('SELECT * FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [id])
     if (!cur.rows.length) throw notFound('分类')
-    if (input.parentId) {
+    // 同层级不允许重名（与创建时的规则一致）
+    if (input.name !== undefined && input.name !== String(cur.rows[0].name)) {
+      // 注意：partial() 后带 default 的 parentId 解析出来可能是 null（表示「设为顶级」），需与 undefined 区分
+      const effectiveParent = requestBodyHadParent
+        ? (input.parentId === null ? '' : String(input.parentId))
+        : String(cur.rows[0].parent_id ?? '')
+      const dup = await db.execute(
+        `SELECT id FROM doc_categories WHERE deleted_at IS NULL AND name = ? AND IFNULL(parent_id, '') = ? AND id <> ?`,
+        [input.name, String(effectiveParent), id],
+      )
+      if (dup.rows.length) throw conflict(`同一层级下已有名为「${input.name}」的分类`)
+    }
+    if (requestBodyHadParent && input.parentId) {
       if (input.parentId === id) throw conflict('不能把分类移动到自身下面')
       const parent = await db.execute(
         'SELECT parent_id FROM doc_categories WHERE id = ? AND deleted_at IS NULL',
@@ -296,7 +310,9 @@ export function docRoutes(db: Client, docsDir: string) {
     const args: (string | number | null)[] = []
     if (input.name !== undefined) (sets.push('name = ?'), args.push(input.name))
     if (input.icon !== undefined) (sets.push('icon = ?'), args.push(input.icon))
-    if (input.parentId !== undefined) (sets.push('parent_id = ?'), args.push(input.parentId))
+    // 只有请求体里真的带了 parentId 才改父级（partial()+default 会把缺省填成 null，不能直接用 !== undefined 判断）
+    const hasParentKey = input.parentId !== undefined && (input.parentId !== null || requestBodyHadParent)
+    if (hasParentKey) (sets.push('parent_id = ?'), args.push(input.parentId ?? null))
     if (input.sortOrder !== undefined) (sets.push('sort_order = ?'), args.push(input.sortOrder))
     sets.push('updated_at = ?')
     args.push(Date.now(), id)
@@ -308,7 +324,7 @@ export function docRoutes(db: Client, docsDir: string) {
   /** 删除分类（连带）：子分类一并删除，下面的文档全部删除且文件从磁盘移除 */
   app.delete('/categories/:id', async (c) => {
     const id = c.req.param('id')
-    const cur = await db.execute('SELECT id, name FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [id])
+    const cur = await db.execute('SELECT id, name, parent_id FROM doc_categories WHERE id = ? AND deleted_at IS NULL', [id])
     if (!cur.rows.length) throw notFound('分类')
     const now = Date.now()
 

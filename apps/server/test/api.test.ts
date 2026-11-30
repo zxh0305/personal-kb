@@ -586,3 +586,29 @@ test('笔记批量删除', async () => {
   await call('POST', `/api/notes/${n1.id}/restore`)
   assert.equal((await call('GET', `/api/notes/${n1.id}`)).status, 200)
 })
+
+test('知识库：分类重命名，同层级重名被拒绝', async () => {
+  const a = (await call('POST', '/api/library/categories', { name: '改名前' })).json!.data as { id: string }
+  const b = (await call('POST', '/api/library/categories', { name: '已存在' })).json!.data as { id: string }
+
+  const ok = await call('PATCH', `/api/library/categories/${a.id}`, { name: '改名后' })
+  assert.equal(ok.status, 200)
+  assert.equal((ok.json!.data as { name: string }).name, '改名后')
+
+  const dup = await call('PATCH', `/api/library/categories/${a.id}`, { name: '已存在' })
+  assert.equal(dup.status, 409, '改成同层级已有名称应拒绝')
+  assert.match(dup.json!.error!.message, /已存在/)
+
+  // 改回自己的名字不算重名
+  const same = await call('PATCH', `/api/library/categories/${a.id}`, { name: '改名后' })
+  assert.equal(same.status, 200)
+
+  // 关键回归：子分类只改名，不能被悄悄移到顶级
+  const child = (await call('POST', '/api/library/categories', { name: '子分类旧名', parentId: a.id })).json!.data as { id: string }
+  const renamedChild = (await call('PATCH', `/api/library/categories/${child.id}`, { name: '子分类新名' })).json!.data as { parentId: string | null }
+  assert.equal(renamedChild.parentId, a.id, '改名后必须仍在父分类下')
+
+  // 清理（无文档的分类删除不涉及文件）
+  await call('DELETE', `/api/library/categories/${a.id}`)
+  await call('DELETE', `/api/library/categories/${b.id}`)
+})

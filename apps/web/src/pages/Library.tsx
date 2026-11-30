@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Folder,
+  Pencil,
   RefreshCw,
   Trash2,
   Download,
@@ -72,6 +73,16 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   /** 拖拽携带的文档 id（含多选） */
   const [dragIds, setDragIds] = useState<string[]>([])
   const [pendingCatDelete, setPendingCatDelete] = useState<DocCategoryWithCount | null>(null)
+  /** 重命名分类（顶级 / 子分类通用） */
+  const [renamingCat, setRenamingCat] = useState<{ id: string; name: string } | null>(null)
+  const renameCat = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => api.patch(`/library/categories/${id}`, { name }),
+    onSuccess: () => {
+      toast.success('已重命名')
+      invalidate()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
   const [childModalFor, setChildModalFor] = useState<string | null>(null)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
   const [pendingDoc, setPendingDoc] = useState<DocumentDto | null>(null)
@@ -281,6 +292,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                   icon={<span className="text-[12px]">{top.icon}</span>}
                   label={top.name}
                   count={top.count}
+                  onRename={() => setRenamingCat({ id: top.id, name: top.name })}
                   onClick={() => {
                     setCatId(top.id)
                   }}
@@ -293,6 +305,17 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                   onDrop={(e) => handleDropToCategory(e, top.id)}
                   actions={
                     <>
+                      <button
+                        className="rounded p-0.5 text-ink-3 hover:text-brand"
+                        title={`重命名「${top.name}」（或双击名称）`}
+                        aria-label={`重命名分类 ${top.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setRenamingCat({ id: top.id, name: top.name })
+                        }}
+                      >
+                        <Pencil size={12} />
+                      </button>
                       <button
                         className="rounded p-0.5 text-ink-3 hover:text-brand"
                         title={`在「${top.name}」下新建子分类`}
@@ -327,6 +350,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                     icon={<span className="text-[10px] text-ink-3">{c.icon}</span>}
                     label={c.name}
                     count={c.count}
+                    onRename={() => setRenamingCat({ id: c.id, name: c.name })}
                     onClick={() => {
                       setCatId(c.id)
                     }}
@@ -338,6 +362,18 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                     onDragLeave={() => setDragOverCat((v) => (v === c.id ? null : v))}
                     onDrop={(e) => handleDropToCategory(e, c.id)}
                     actions={
+                      <>
+                      <button
+                        className="rounded p-0.5 text-ink-3 hover:text-brand"
+                        title={`重命名「${c.name}」（或双击名称）`}
+                        aria-label={`重命名分类 ${c.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setRenamingCat({ id: c.id, name: c.name })
+                        }}
+                      >
+                        <Pencil size={12} />
+                      </button>
                       <button
                         className="rounded p-0.5 text-ink-3 hover:bg-danger-soft hover:text-danger"
                         title={`删除分类「${c.name}」`}
@@ -349,6 +385,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                       >
                         <Trash2 size={12} />
                       </button>
+                      </>
                     }
                   />
                 ))}
@@ -671,6 +708,15 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
           if (query.get('upload')) navigate('/library')
         }}
       />
+      <RenameCategoryModal
+        target={renamingCat}
+        busy={renameCat.isPending}
+        onClose={() => setRenamingCat(null)}
+        onSave={(name) => {
+          if (renamingCat && name.trim() && name.trim() !== renamingCat.name) renameCat.mutate({ id: renamingCat.id, name: name.trim() })
+          setRenamingCat(null)
+        }}
+      />
       <NewCategoryModal
         open={catModal}
         cats={cats.data ?? []}
@@ -729,6 +775,7 @@ function TreeItem({
   onDrop,
   dragOver,
   actions,
+  onRename,
 }: {
   label: string
   count?: number
@@ -736,6 +783,8 @@ function TreeItem({
   sub?: boolean
   icon?: React.ReactNode
   onClick: () => void
+  /** 双击名称重命名（可选） */
+  onRename?: () => void
   onDragOver?: (e: React.DragEvent) => void
   onDragLeave?: () => void
   onDrop?: (e: React.DragEvent) => void
@@ -753,6 +802,8 @@ function TreeItem({
     >
       <button
         onClick={onClick}
+        onDoubleClick={onRename ? (e) => { e.preventDefault(); onRename() } : undefined}
+        title={onRename ? '双击重命名' : undefined}
         className={`flex min-w-0 flex-1 items-center gap-2 py-[7px] text-left text-[13px] ${
           sub ? 'pl-7' : 'pl-2.5'
         } ${active ? 'font-semibold text-brand' : 'text-ink-2'}`}
@@ -1113,6 +1164,57 @@ function NewCategoryModal({
           ))}
         </div>
       </Field>
+    </Modal>
+  )
+}
+
+/* ---------------- 重命名分类 ---------------- */
+
+function RenameCategoryModal({
+  target,
+  busy,
+  onClose,
+  onSave,
+}: {
+  target: { id: string; name: string } | null
+  busy: boolean
+  onClose: () => void
+  onSave: (name: string) => void
+}) {
+  const [name, setName] = useState('')
+  useEffect(() => {
+    if (target) setName(target.name)
+  }, [target])
+  return (
+    <Modal
+      open={target != null}
+      title="重命名分类"
+      onClose={onClose}
+      busy={busy}
+      width={400}
+      footer={
+        <>
+          <button className="btn btn-ghost" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={!name.trim() || name.trim() === target?.name || busy} onClick={() => onSave(name)}>
+            保存
+          </button>
+        </>
+      }
+    >
+      <input
+        className="input"
+        autoFocus
+        maxLength={30}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && name.trim() && name.trim() !== target?.name) onSave(name)
+        }}
+        placeholder="分类名称"
+      />
+      <p className="mt-2 text-[11.5px] text-ink-3">分类下的文档和子分类保持不动。</p>
     </Modal>
   )
 }
