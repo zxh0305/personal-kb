@@ -489,28 +489,28 @@ function OfficeViewer({ doc }: { doc: DocumentDto }) {
 
 /* ---------- PDF ---------- */
 
+/**
+ * PDF 阅读器：连续滚动模式。
+ * 所有页面竖向排列，鼠标滚轮 / 触控板一路往下翻即可；页码随滚动位置自动更新。
+ * 只渲染视口上下附近几页（IntersectionObserver），几百页的 PDF 也不会卡。
+ */
 function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number | null }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const wrapRef = useRef<HTMLDivElement>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [page, setPage] = useState(1)
+  const pdfRef = useRef<PdfHandle | null>(null)
   const [pages, setPages] = useState<number>(pageCountHint ?? 0)
+  const [page, setPage] = useState(1)
   const [scale, setScale] = useState(1)
-  const [rendering, setRendering] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [present, setPresent] = useState(false)
-  /** 跳页输入框（跟随当前页；回车或失焦提交） */
-  const [jump, setJump] = useState('1')
-  useEffect(() => setJump(String(page)), [page])
-  const commitJump = () => {
-    const n = Math.max(1, Math.min(pages || 1, Number(jump) || page))
-    setPage(n)
-    setJump(String(n))
+  const [docTick, setDocTick] = useState(0) // 文档加载完成计数，驱动子组件重渲染
+  const scrollerRef = useRef<HTMLDivElement>(null)
+  /** 跳页：scrollIntoView 到目标页（带页码高亮，避免 observer 竞态） */
+  const jumpTo = (n: number) => {
+    const clamped = Math.max(1, Math.min(pages || 1, n))
+    setPage(clamped)
+    scrollerRef.current?.querySelector<HTMLElement>(`[data-page="${clamped}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   }
-  const pdfRef = useRef<{ getPage: (n: number) => Promise<any>; numPages: number } | null>(null)
-  const renderTaskRef = useRef<{ cancel: () => void } | null>(null)
 
   // 加载 PDF（pdf.js 体积大，动态引入）
-  const [docReady, setDocReady] = useState(0) // 文档加载完成计数，驱动渲染 effect 重跑
   useEffect(() => {
     let cancelled = false
     ;(async () => {
@@ -520,10 +520,13 @@ function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number
         pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
         const loading = pdfjs.getDocument({ url, withCredentials: false })
         const pdf = await loading.promise
-        if (cancelled) return
+        if (cancelled) {
+          pdf.cleanup()
+          return
+        }
         pdfRef.current = pdf as never
         setPages(pdf.numPages)
-        setDocReady((n) => n + 1)
+        setDocTick((n) => n + 1)
         setLoadError(null)
       } catch (e) {
         if (!cancelled) setLoadError((e as Error).message || '无法读取 PDF 文件')
@@ -534,49 +537,38 @@ function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number
     }
   }, [url])
 
-  // 渲染当前页
+  // 清理：组件卸载 / 换文档时释放 pdf 资源（页面画布 / 字体缓存）
+  useEffect(() => () => { pdfRef.current?.cleanup() }, [url])
+
   useEffect(() => {
-    let cancelled = false
-    const render = async () => {
-      const pdf = pdfRef.current
-      const canvas = canvasRef.current
-      if (!pdf || !canvas) return
-      setRendering(true)
-      try {
-        const p = await pdf.getPage(Math.min(page, pdf.numPages))
-        // 适配容器宽度（上限 1.6 倍）
-        const container = wrapRef.current?.clientWidth ?? 720
-        const base = p.getViewport({ scale: 1 })
-        const fit = Math.min(1.6, Math.max(0.4, (container - 48) / base.width))
-        const viewport = p.getViewport({ scale: fit * scale })
-        const dpr = Math.min(2, window.devicePixelRatio || 1)
-        canvas.width = Math.floor(viewport.width * dpr)
-        canvas.height = Math.floor(viewport.height * dpr)
-        canvas.style.width = `${Math.floor(viewport.width)}px`
-        canvas.style.height = `${Math.floor(viewport.height)}px`
-        renderTaskRef.current?.cancel()
-        const ctx = canvas.getContext('2d')!
-        const task = p.render({ canvasContext: ctx, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined })
-        renderTaskRef.current = task
-        await task.promise
-        if (!cancelled) setRendering(false)
-      } catch (e) {
-        // 渲染被取消属于正常流程
-        if (!cancelled && (e as Error).name !== 'RenderingCancelledException') {
-          setLoadError((e as Error).message)
-        }
-      }
+    const el = scrollerRef.current
+    if (!el) return
+    const onScroll = () => {
+      // 以视口上沿略下方为基准线，第一张跨过基准线的页面就是「当前页」
+      const base = el.getBoundingClientRect().top + Math.min(120, el.clientHeight * 0.3)
+      const first = [...el.querySelectorAll<HTMLElement>('[data-page]')].find((pg) => pg.getBoundingClientRect().bottom >= base)
+      setPage(first ? Number(first.dataset.page) : 1)
     }
-    render()
-    return () => {
-      cancelled = true
-    }
-  }, [page, scale, docReady])
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => el.removeEventListener('scroll', onScroll)
+  }, [docTick])
+
+  /** 跳页输入框（跟随当前页；回车或失焦提交） */
+  const [jump, setJump] = useState('1')
+  useEffect(() => setJump(String(page)), [page])
+
+  const fitScale = useContainerFit(scrollerRef, pdfRef, docTick)
 
   if (loadError) return <Unavailable message={loadError} />
 
+  const commitJump = () => {
+    const n = Number(jump)
+    if (n >= 1 && n <= (pages || 1)) jumpTo(n)
+    else setJump(String(page))
+  }
+
   return (
-    <div className="card overflow-hidden" ref={wrapRef}>
+    <div className="card overflow-hidden">
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-3.5 py-2 text-[12.5px] text-ink-2">
         <span className="text-ink-3">阅读</span>
         <span className="text-neutral">|</span>
@@ -594,31 +586,156 @@ function PdfViewer({ url, pageCountHint }: { url: string; pageCountHint?: number
           <Play size={12} /> 播放
         </button>
         <div className="ml-auto flex items-center gap-3 text-ink-3">
-          <button className="flex items-center gap-1 hover:text-brand disabled:opacity-40" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>
-            <ChevronLeft size={13} /> 上一页
-          </button>
           <span className="flex items-center gap-1 tabular-nums">
             <input
               value={jump}
               onChange={(e) => setJump(e.target.value.replace(/\D/g, ''))}
               onBlur={commitJump}
-              onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-              className="w-9 rounded-md border border-line bg-transparent px-1 py-0.5 text-center text-[12px] text-ink outline-none focus:border-brand"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  ;(e.target as HTMLInputElement).blur()
+                }
+              }}
+              className="w-10 rounded-md border border-line bg-transparent px-1 py-0.5 text-center text-[12px] text-ink outline-none focus:border-brand"
               aria-label="跳转到指定页"
             />
             / {pages || '–'}
           </span>
-          <button className="flex items-center gap-1 hover:text-brand disabled:opacity-40" onClick={() => setPage((p) => Math.min(pages, p + 1))} disabled={page >= pages}>
-            下一页 <ChevronRight size={13} />
-          </button>
         </div>
       </div>
-      <div className="flex min-h-[420px] justify-center bg-chip p-6">
-        {rendering && !pages && <div className="self-center text-[12.5px] text-ink-3">正在加载 PDF…</div>}
-        <canvas ref={canvasRef} className={`rounded bg-card shadow-pop transition-opacity ${rendering ? 'opacity-60' : 'opacity-100'}`} />
+      <div
+        ref={scrollerRef}
+        className="scrollbar-thin max-h-[calc(100vh-250px)] overflow-y-auto bg-chip px-6 py-6"
+        data-pdf-scroller=""
+      >
+        {!pages && <div className="py-16 text-center text-[12.5px] text-ink-3">正在加载 PDF…</div>}
+        {pages > 0 && Array.from({ length: pages }, (_, i) => i + 1).map((n) => (
+          <PdfPage
+            key={n}
+            n={n}
+            pdf={pdfRef.current}
+            scale={scale * fitScale}
+            active={n === page}
+          />
+        ))}
       </div>
       {present && (
-        <PdfPresent pdf={pdfRef.current} page={page} setPage={setPage} pages={pages} onClose={() => setPresent(false)} />
+        <PdfPresent pdf={pdfRef.current} page={page} setPage={jumpTo} pages={pages} onClose={() => setPresent(false)} />
+      )}
+    </div>
+  )
+}
+
+/** 适配容器宽度的基础缩放（上限 1.6，下限 0.4），容器变化时重算 */
+/** pdfjs 文档句柄（只声明用到的部分） */
+interface PdfHandle {
+  getPage: (n: number) => Promise<any>
+  numPages: number
+  cleanup: () => Promise<void>
+}
+
+function useContainerFit(scrollerRef: React.RefObject<HTMLDivElement | null>, pdfRef: React.RefObject<PdfHandle | null>, tick: number) {
+  const [fit, setFit] = useState(1)
+  useEffect(() => {
+    let cancelled = false
+    const compute = async () => {
+      const pdf = pdfRef.current
+      const el = scrollerRef.current
+      if (!pdf || !el) return
+      try {
+        const p = await pdf.getPage(1)
+        if (cancelled) return
+        const base = p.getViewport({ scale: 1 })
+        setFit(Math.min(1.6, Math.max(0.4, (el.clientWidth - 48) / base.width)))
+      } catch {}
+    }
+    void compute()
+    const ro = new ResizeObserver(() => void compute())
+    if (scrollerRef.current) ro.observe(scrollerRef.current)
+    return () => {
+      cancelled = true
+      ro.disconnect()
+    }
+  }, [tick, scrollerRef, pdfRef])
+  return fit
+}
+
+/** 单页：只在接近视口时才真正渲染（省 CPU / 内存），远离视口后释放画布 */
+function PdfPage({
+  n,
+  pdf,
+  scale,
+  active,
+}: {
+  n: number
+  pdf: PdfHandle | null
+  scale: number
+  active: boolean
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [near, setNear] = useState(false)
+  const [rendered, setRendered] = useState(false)
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null)
+  const taskRef = useRef<{ cancel: () => void } | null>(null)
+
+  // 接近视口才渲染：上下各预渲染 1 页
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const io = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), { root: null, rootMargin: '600px 0px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [])
+
+  // 渲染（或按新尺寸重渲染）
+  useEffect(() => {
+    if (!near || !pdf) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const p = await pdf.getPage(n)
+        if (cancelled) return
+        const base = p.getViewport({ scale: 1 })
+        const viewport = p.getViewport({ scale })
+        setSize({ w: Math.floor(viewport.width), h: Math.floor(viewport.height) })
+        const canvas = canvasRef.current
+        if (!canvas) return
+        const dpr = Math.min(2, window.devicePixelRatio || 1)
+        canvas.width = Math.floor(viewport.width * dpr)
+        canvas.height = Math.floor(viewport.height * dpr)
+        canvas.style.width = `${Math.floor(viewport.width)}px`
+        canvas.style.height = `${Math.floor(viewport.height)}px`
+        taskRef.current?.cancel()
+        const ctx = canvas.getContext('2d')!
+        const task = p.render({ canvasContext: ctx, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined })
+        taskRef.current = task
+        await task.promise
+        if (!cancelled) setRendered(true)
+      } catch (e) {
+        if (!cancelled && (e as Error).name !== 'RenderingCancelledException') console.warn('[pdf] page', n, e)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [near, pdf, n, scale])
+
+  // 页尺寸占位：用第一页的宽高比先撑开高度，避免滚动条跳动
+  const placeholderH = size?.h ?? Math.round((scale * 612 * 297) / 210) // A4 比例兜底
+  return (
+    <div
+      ref={ref}
+      data-page={n}
+      className={`mx-auto mb-5 flex justify-center ${active ? 'ring-1 ring-brand/25' : ''}`}
+      style={{ minHeight: placeholderH }}
+    >
+      <canvas ref={canvasRef} className={`rounded bg-card shadow-pop transition-opacity ${rendered ? 'opacity-100' : 'opacity-0'}`} style={{ display: rendered ? 'block' : 'none', maxWidth: '100%' }} />
+      {!rendered && (
+        <div className="flex items-center justify-center rounded bg-card text-[12px] text-ink-3 shadow-pop" style={{ width: size?.w, height: size?.h ?? placeholderH }}>
+          {near ? `第 ${n} 页 渲染中…` : ''}
+        </div>
       )}
     </div>
   )
@@ -773,7 +890,7 @@ function useViewport() {
 }
 
 /** 放映键盘：←/→/空格 翻页，Home/End 跳转，Esc 退出；放映期间锁定页面滚动 */
-function usePresentKeys(count: number, setIdx: React.Dispatch<React.SetStateAction<number>>, onClose: () => void) {
+function usePresentKeys(count: number, idx: number, setIdx: (n: number) => void, onClose: () => void) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -781,16 +898,16 @@ function usePresentKeys(count: number, setIdx: React.Dispatch<React.SetStateActi
         onClose()
       } else if (['ArrowRight', 'PageDown', ' ', 'Enter'].includes(e.key)) {
         e.preventDefault()
-        setIdx((i) => Math.min(count - 1, i + 1))
+        setIdx(Math.min(count - 1, idx + 1))
       } else if (['ArrowLeft', 'PageUp', 'Backspace'].includes(e.key)) {
         e.preventDefault()
-        setIdx((i) => Math.max(0, i - 1))
+        setIdx(Math.max(0, idx - 1))
       } else if (e.key === 'Home') {
         e.preventDefault()
-        setIdx(() => 0)
+        setIdx(0)
       } else if (e.key === 'End') {
         e.preventDefault()
-        setIdx(() => count - 1)
+        setIdx(count - 1)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -800,7 +917,7 @@ function usePresentKeys(count: number, setIdx: React.Dispatch<React.SetStateActi
       window.removeEventListener('keydown', onKey)
       document.body.style.overflow = prev
     }
-  }, [count, onClose, setIdx])
+  }, [count, idx, onClose, setIdx])
 }
 
 /** 全屏放映外壳：黑底、左右半屏点击翻页、底部页码与操作提示 */
@@ -850,7 +967,7 @@ function PresentShell({
 function PptxPresent({ slides, start, onClose }: { slides: PptxSlide[]; start: number; onClose: (finalIdx: number) => void }) {
   const [idx, setIdx] = useState(start)
   const vp = useViewport()
-  usePresentKeys(slides.length, setIdx, () => onClose(idx))
+  usePresentKeys(slides.length, idx, setIdx, () => onClose(idx))
   const slide = slides[Math.min(idx, slides.length - 1)]
   const width = Math.min(vp.w * 0.94, vp.h * 0.88 * (slide.w / slide.h))
   return (
@@ -867,15 +984,16 @@ function PdfPresent({
   pages,
   onClose,
 }: {
-  pdf: { getPage: (n: number) => Promise<any> } | null
+  pdf: PdfHandle | null
   page: number
-  setPage: React.Dispatch<React.SetStateAction<number>>
+  /** 翻页（1-based） */
+  setPage: (n: number) => void
   pages: number
   onClose: () => void
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const vp = useViewport()
-  usePresentKeys(pages || 1, setPage, onClose)
+  usePresentKeys(pages || 1, page - 1, (i) => setPage(i + 1), onClose)
 
   useEffect(() => {
     let cancelled = false
@@ -910,7 +1028,7 @@ function PdfPresent({
     <PresentShell
       idx={pages ? page - 1 : 0}
       total={pages || 1}
-      onIdx={(updater) => setPage((p) => Math.min(Math.max(1, pages || 1), Math.max(1, updater(p - 1) + 1)))}
+      onIdx={(updater) => setPage(Math.min(Math.max(1, pages || 1), Math.max(1, updater(page - 1) + 1)))}
       onClose={onClose}
     >
       <canvas ref={canvasRef} className="shadow-[0_20px_80px_rgb(0_0_0/0.55)]" />
