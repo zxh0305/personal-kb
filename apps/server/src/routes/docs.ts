@@ -15,6 +15,7 @@ import {
   type DocCategoryWithCount,
   type DocExt,
   type DocVersionDto,
+  fileKindOf,
   type DocumentDto,
   type FileKind,
   type TrashItemDto,
@@ -31,7 +32,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { ApiError, conflict, notFound, ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
-import { extractDocText } from '../lib/extract.ts'
+import { extractDocText, sniffTextFile } from '../lib/extract.ts'
 import { ensureDefaultCategory, liftChildren } from '../lib/repo.ts'
 import { md2docx } from '../lib/md2docx.ts'
 
@@ -980,7 +981,9 @@ export function docRoutes(db: Client, docsDir: string) {
     if (!r.rows.length) throw notFound('文档')
     const row = r.rows[0]
     const ext = String(row.ext)
-    if (!(isPlainTextFile(ext) || ext === 'xlsx')) {
+    // 不认识的类型：内容像文本就给读（给阅读器和 AI 用）；其它只认纯文本类和 xlsx
+    const unknownText = fileKindOf(ext) === 'other' && row.storage_key ? await sniffTextFile(join(docsDir, String(row.storage_key))) : false
+    if (!(isPlainTextFile(ext) || ext === 'xlsx' || unknownText)) {
       throw new ApiError(415, 'UNSUPPORTED_TYPE', `.${ext || '?'} 文件没有可直接读取的文本`)
     }
     if (!row.storage_key) {

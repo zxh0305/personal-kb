@@ -15,9 +15,9 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { conflict, notFound, ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
-import { extractDocText } from '../lib/extract.ts'
+import { extractDocText, sniffTextFile } from '../lib/extract.ts'
 import { AiError, chatOnce, chatStream, extractJson, getAiSettings, saveAiSettings, type AiSettings, type ChatMsg } from '../lib/ai.ts'
-import { isTextExtractable, newId, type AiFolderDto, type AiSessionDto, type AiSessionSummary, type AiTurn } from '@zhiji/shared'
+import { fileKindOf, isTextExtractable, newId, type AiDocOption, type AiFolderDto, type AiSessionDto, type AiSessionSummary, type AiTurn } from '@zhiji/shared'
 
 export interface DocRow {
   id: string
@@ -183,23 +183,28 @@ export function aiRoutes(db: Client, docsDir: string) {
   /** 可选的文档清单（问答时勾选范围用） */
   app.get('/documents', async (c) => {
     const rows = await db.execute(
-      `SELECT d.id, d.name, d.ext, d.size_bytes, d.category_id, c.name AS cat_name, p.name AS parent_name
+      `SELECT d.id, d.name, d.ext, d.size_bytes, d.storage_key, d.category_id, c.name AS cat_name, p.name AS parent_name
        FROM documents d JOIN doc_categories c ON c.id = d.category_id
        LEFT JOIN doc_categories p ON p.id = c.parent_id
        WHERE d.deleted_at IS NULL ORDER BY d.updated_at DESC LIMIT 500`,
     )
-    return ok(c, {
-      items: rows.rows.map((r) => ({
+    const items: AiDocOption[] = []
+    for (const r of rows.rows) {
+      const ext = String(r.ext)
+      // 不认识的类型（含没扩展名）看内容：是文本就能读
+      const sniffed = fileKindOf(ext) === 'other' && r.storage_key ? await sniffTextFile(join(docsDir, String(r.storage_key))) : false
+      items.push({
         id: String(r.id),
         name: String(r.name),
-        ext: String(r.ext),
+        ext,
         sizeBytes: Number(r.size_bytes),
         categoryPath: r.parent_name == null ? String(r.cat_name) : `${r.parent_name} / ${r.cat_name}`,
         categoryId: String(r.category_id),
-        /** 能否提取出文字给模型读（图片、压缩包、老式 doc/ppt/xls 不能） */
-        readable: isTextExtractable(String(r.ext)),
-      })),
-    })
+        /** 能否提取出文字给模型读（图片、音视频、老式 doc/ppt/xls 不能；zip 解开读，不认识的类型看内容） */
+        readable: isTextExtractable(ext) || sniffed,
+      })
+    }
+    return ok(c, { items })
   })
 
   /* ---------- 会话文件夹：用户自建，用来整理对话记录 ---------- */

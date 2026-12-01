@@ -7,14 +7,18 @@
  * - xlsx：第一个工作表起逐表读单元格，转成 Markdown 表格
  * - 网页（html）：去掉标签和脚本，只留正文
  * - 代码 / 配置等文本类（json、py、yaml…）和 csv：直读
- * 读不出文字的格式（图片、压缩包、doc / ppt / xls 老二进制等）返回 null，由调用方决定如何处理。
+ * - zip：解开（到临时目录）逐个读里面能读的文件，每段前标【路径】；嵌套最多两层
+ * - 不认识的扩展名 / 没有扩展名：看内容 —— 没有 NUL 字节、能按 UTF-8 解码，就当文本读
+ * 读不出文字的格式（图片、音视频、doc / ppt / xls 老二进制、程序文件等）返回 null，由调用方决定如何处理。
  */
-import { readFile } from 'node:fs/promises'
-import { fileKindOf } from '@zhiji/shared'
+import { open, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileKindOf, isTextExtractable } from '@zhiji/shared'
 
 const MAX_CHARS = 60_000 // 单文档送入模型的上限（约 3~4 万汉字）
 
-export async function extractDocText(absPath: string, ext: string): Promise<string | null> {
+export async function extractDocText(absPath: string, ext: string, depth = 0): Promise<string | null> {
   try {
     switch (ext) {
       case 'md':
@@ -33,8 +37,13 @@ export async function extractDocText(absPath: string, ext: string): Promise<stri
       case 'html':
       case 'htm':
         return truncate(htmlToText(await readFile(absPath, 'utf8')))
+      case 'zip':
+        return depth >= 2 ? null : truncate(await zipToText(absPath, depth))
       default:
-        return fileKindOf(ext) === 'text' ? truncate(await readFile(absPath, 'utf8')) : null
+        if (fileKindOf(ext) === 'text') return truncate(await readFile(absPath, 'utf8'))
+        // 不认识的类型：内容像文本就当文本（没扩展名的脚本、自家格式的配置文件……）
+        if (fileKindOf(ext) === 'other' && (await sniffTextFile(absPath))) return truncate(await readFile(absPath, 'utf8'))
+        return null
     }
   } catch (e) {
     console.warn(`[extract] ${ext} 提取失败:`, (e as Error).message)
@@ -172,6 +181,85 @@ async function xlsxToText(absPath: string): Promise<string> {
     parts.push(sheetFiles.length > 1 ? `【工作表 ${i + 1}】\n${table}` : table)
   }
   return parts.join('\n\n')
+}
+
+/**
+ * 字节像不像文本：没有 NUL 字节、能按 UTF-8 解码、控制字符很少。
+ * 末尾可能截在多字节字符中间，所以失败时再少试 1~3 个字节。
+ */
+export function looksLikeTextBytes(buf: Buffer): boolean {
+  if (buf.length === 0) return true
+  if (buf.includes(0)) return false
+  let ok = false
+  for (let cut = 0; cut <= 3 && cut < buf.length && !ok; cut++) {
+    try {
+      new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, buf.length - cut))
+      ok = true
+    } catch {
+      ok = false
+    }
+  }
+  if (!ok) return false
+  let ctrl = 0
+  for (const b of buf) if (b < 32 && b !== 9 && b !== 10 && b !== 13) ctrl++
+  return ctrl / buf.length < 0.05
+}
+
+/** 只看文件开头 4KB，判断是不是文本；读不到文件按「不是」处理 */
+export async function sniffTextFile(absPath: string): Promise<boolean> {
+  let fh: Awaited<ReturnType<typeof open>> | null = null
+  try {
+    fh = await open(absPath, 'r')
+    const buf = Buffer.alloc(4096)
+    const { bytesRead } = await fh.read(buf, 0, 4096, 0)
+    return looksLikeTextBytes(buf.subarray(0, bytesRead))
+  } catch {
+    return false
+  } finally {
+    await fh?.close()
+  }
+}
+
+const ZIP_LIMITS = { entries: 200, totalBytes: 32 * 1024 * 1024 }
+
+/**
+ * zip → 里面每个文件的文字。解到临时目录再走同一条提取链（这样 docx / pdf 也能读），
+ * 跳过图片、音视频和隐藏文件；条目数 / 总字节数有上限，防止一个压缩包把内存吃光。
+ */
+async function zipToText(absPath: string, depth: number): Promise<string> {
+  const JSZip = (await import('jszip')).default
+  const zip = await JSZip.loadAsync(await readFile(absPath))
+  const files = Object.values(zip.files).filter((f) => {
+    if (f.dir) return false
+    const base = f.name.split('/').pop() ?? ''
+    return !f.name.startsWith('__MACOSX/') && !base.startsWith('.') && base !== 'Thumbs.db'
+  })
+  const dir = await mkdtemp(join(tmpdir(), 'zhiji-zip-'))
+  try {
+    const parts: string[] = []
+    let used = 0
+    let truncated = false
+    for (const f of files.slice(0, ZIP_LIMITS.entries)) {
+      const ext = f.name.includes('.') ? (f.name.split('.').pop() ?? '').toLowerCase() : ''
+      // 只碰能读的、以及不认识但可能是文本的；图片 / 音视频跳过
+      if (!isTextExtractable(ext) && fileKindOf(ext) !== 'other') continue
+      const buf = (await f.async('nodebuffer')) as Buffer
+      if (used + buf.length > ZIP_LIMITS.totalBytes) {
+        truncated = true
+        break
+      }
+      used += buf.length
+      // 用序号当临时文件名，避免压缩包里的路径含 ../ 之类
+      const tmp = join(dir, `${parts.length}.${ext || 'bin'}`)
+      await writeFile(tmp, buf)
+      const text = await extractDocText(tmp, ext, depth + 1)
+      if (text?.trim()) parts.push(`【${f.name}】\n${text}`)
+    }
+    if (truncated || files.length > ZIP_LIMITS.entries) parts.push('…（压缩包内容过多，只读取了前面一部分）')
+    return parts.join('\n\n')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 }
 
 function decodeXml(s: string): string {

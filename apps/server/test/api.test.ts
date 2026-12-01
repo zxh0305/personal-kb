@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { openDb } from '../src/db/index.ts'
 import { seedDemo } from '../src/db/seed.ts'
 import { buildApp } from '../src/app.ts'
+import { extractDocText } from '../src/lib/extract.ts'
 
 let dir: string
 let handle: Awaited<ReturnType<typeof openDb>>
@@ -744,5 +745,28 @@ test('知识库：网页 / 表格 / 文本类能读出文字，图片不能；�
   assert.ok((await ids('kind=other')).includes(noExt.id), '没扩展名的归「其它」')
   assert.ok((await ids('kind=archive')).includes(archive.id))
 
-  for (const d of [html, csv, py, xlsx, png, noExt, archive]) await call('DELETE', `/api/library/${d.id}`)
+  // zip：解开逐个读。里面放一篇 md、一个 txt、一张图（图应该被跳过）
+  const zip3 = new JSZip()
+  zip3.file('说明/readme.md', '# 压缩包里的说明\n\n部署步骤正文')
+  zip3.file('notes.txt', '纯文本笔记')
+  zip3.file('img/pic.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]))
+  zip3.file('__MACOSX/._readme.md', 'junk')
+  const packed = await upload('E2E 打包.zip', await zip3.generateAsync({ type: 'uint8array' }))
+  const key = (await handle.db.execute('SELECT storage_key FROM documents WHERE id = ?', [packed.id])).rows[0].storage_key as string
+  const zipText = (await extractDocText(join(dir, 'docs', key), 'zip')) ?? ''
+  assert.match(zipText, /【说明\/readme.md】[\s\S]*部署步骤正文/, '里面的 md 被读出来并标了路径')
+  assert.match(zipText, /【notes.txt】[\s\S]*纯文本笔记/)
+  assert.ok(!zipText.includes('pic.png') && !zipText.includes('junk'), '图片和隐藏文件跳过')
+  assert.equal((await readable()).get(packed.id), true, 'zip 对 AI 可读')
+
+  // 不认识的扩展名：看内容。是文本就能读，是二进制就不能
+  const xyzText = await upload('E2E 自家格式.xyz', 'name: demo\nvalue: 42\n', 'text/plain')
+  assert.equal((await text(xyzText.id)).content?.includes('value: 42'), true, '不认识但内容是文本：文本接口给读')
+  assert.equal((await readable()).get(xyzText.id), true)
+  const xyzBin = await upload('E2E 二进制.xyz', new Uint8Array([0, 1, 0, 255, 0, 16]), 'application/octet-stream')
+  assert.equal((await text(xyzBin.id)).status, 415, '不认识且是二进制：不给读')
+  assert.equal((await readable()).get(xyzBin.id), false)
+  assert.equal((await readable()).get(noExt.id), true, '没扩展名的文本文件也能读')
+
+  for (const d of [html, csv, py, xlsx, png, noExt, archive, packed, xyzText, xyzBin]) await call('DELETE', `/api/library/${d.id}`)
 })

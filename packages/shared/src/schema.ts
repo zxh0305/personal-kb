@@ -253,10 +253,11 @@ export function isKnownExt(ext: string): boolean {
   return KNOWN_EXTS.has(ext.toLowerCase())
 }
 
-/** 能提取出文字的格式：AI 分析 / 作为问答参考 / 全文检索的前提 */
+/** 能提取出文字的格式：AI 分析 / 作为问答参考 / 全文检索的前提（zip 会解开逐个读里面的文件） */
 export function isTextExtractable(ext: string): boolean {
-  const kind = fileKindOf(ext)
-  return kind === 'pdf' || kind === 'markdown' || kind === 'html' || kind === 'text' || ['docx', 'pptx', 'xlsx', 'csv'].includes(ext.toLowerCase())
+  const e = ext.toLowerCase()
+  const kind = fileKindOf(e)
+  return kind === 'pdf' || kind === 'markdown' || kind === 'html' || kind === 'text' || ['docx', 'pptx', 'xlsx', 'csv', 'zip'].includes(e)
 }
 
 /** 不用解析、直接读就是文字的格式（全文检索按名字之外的内容匹配时只看这些，开销小） */

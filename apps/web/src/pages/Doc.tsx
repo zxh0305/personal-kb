@@ -133,6 +133,16 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
   /** AI 分析侧栏（单文档摘要 / 要点 / 大纲 / 术语 / 待办） */
   const [aiOpen, setAiOpen] = useState(false)
   useEffect(() => setEditor('none'), [doc.data?.id])
+  // 不认识的类型能不能给 AI 读，要看内容：和下面的预览器共用同一个探测请求
+  const unknownDoc = doc.data && fileKindOf(doc.data.ext) === 'other' ? doc.data : null
+  const textProbe = useQuery({
+    queryKey: ['doc-text', unknownDoc?.id, unknownDoc?.updatedAt],
+    queryFn: () => api.get<{ content: string }>(`/library/public/${unknownDoc!.id}/text`),
+    enabled: !!unknownDoc,
+    retry: false,
+    staleTime: Infinity,
+  })
+  const aiReadable = !!doc.data && (isTextExtractable(doc.data.ext) || (!!unknownDoc && textProbe.isSuccess))
 
   return (
     <AppShell
@@ -187,7 +197,7 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
                 <Download size={14} /> 下载 Word
               </button>
             )}
-            {isTextExtractable(d.ext) && (
+            {aiReadable && (
               <button
                 className={`btn btn-ghost ${aiOpen ? '!border-brand !text-brand' : ''}`}
                 onClick={() => setAiOpen((v) => !v)}
@@ -256,7 +266,7 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
             ) : (
               <Viewer doc={d} />
             )}
-            {aiOpen && isTextExtractable(d.ext) && <DocAiPanel doc={d} />}
+            {aiOpen && aiReadable && <DocAiPanel doc={d} />}
             <div className="mt-3 flex items-center justify-between px-1 text-[12px] text-ink-3">
               <button className="flex items-center gap-1 hover:text-brand" onClick={() => navigate('/library')}>
                 <ChevronLeft size={13} /> 返回知识库
@@ -404,13 +414,37 @@ function Viewer({ doc }: { doc: DocumentDto }) {
     case 'text':
       return <TextViewer doc={doc} />
     default:
-      return (
-        <FileInfoViewer
-          doc={doc}
-          note="这类文件浏览器里打不开，但已经原样保存在本地。下载后用对应的程序打开就行。"
-        />
-      )
+      // 不认识的类型：内容是文本就按文本显示（只读），否则给信息卡
+      return <UnknownViewer doc={doc} />
   }
+}
+
+/** 不认识的扩展名 / 没扩展名：服务端看过内容，是文本就给读；不是就退到信息卡 */
+function UnknownViewer({ doc }: { doc: DocumentDto }) {
+  const text = useQuery({
+    queryKey: ['doc-text', doc.id, doc.updatedAt],
+    queryFn: () => api.get<{ content: string }>(`/library/public/${doc.id}/text`),
+    retry: false,
+    staleTime: Infinity,
+  })
+  if (text.isLoading)
+    return (
+      <div className="card p-8" style={{ minHeight: 420 }}>
+        <LoadingBlock rows={6} />
+      </div>
+    )
+  if (text.error || !text.data)
+    return <FileInfoViewer doc={doc} note="这类文件浏览器里打不开，但已经原样保存在本地。下载后用对应的程序打开就行。" />
+  return (
+    <div className="card flex flex-col overflow-hidden">
+      <div className="shrink-0 border-b border-line px-5 py-2.5 text-[12px] text-ink-3">
+        {doc.ext ? `不认识 .${doc.ext}，但内容是文本` : '没有扩展名，按文本显示'} · 只读 · 下载后可编辑
+      </div>
+      <pre className="scrollbar-thin m-0 overflow-auto p-5 font-mono text-[12.5px] leading-relaxed text-ink" style={{ height: VIEWER_H }}>
+        {text.data.content}
+      </pre>
+    </div>
+  )
 }
 
 /** 预览区统一高度：和对话 / 列表卡片一样撑满视口，内容在内部滚动 */
