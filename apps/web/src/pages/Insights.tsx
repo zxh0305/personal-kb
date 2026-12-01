@@ -978,6 +978,7 @@ function ScopeTree({ categories, docs, value, onChange }: {
   }
 
   const allActive = !value.categoryId && value.docIds == null
+  const unreadable = docs.filter((d) => !d.readable).length
   const ql = q.trim().toLowerCase()
   const hits = ql ? docs.filter((d) => d.name.toLowerCase().includes(ql)) : []
   const groupName = new Map(groups.map((g) => [g.id, g.name]))
@@ -990,6 +991,7 @@ function ScopeTree({ categories, docs, value, onChange }: {
         checked={value.docIds?.includes(d.id) ?? false}
         disabled={!d.readable}
         onChange={() => toggleDoc(d.id)}
+        title={d.readable ? undefined : '这种文件读不出文字，不能作为参考'}
       />
       <FileIcon ext={d.ext} size={16} />
       <span className="min-w-0 flex-1 truncate text-ink">{d.name}</span>
@@ -1058,7 +1060,7 @@ function ScopeTree({ categories, docs, value, onChange }: {
       )}
 
       <div className="flex items-center justify-between border-t border-line px-3 pb-1 pt-2 text-[11px] text-ink-3">
-        <span>{value.docIds?.length ? `已勾选 ${value.docIds.length} 篇文档` : '老式 .doc / .ppt 无法读取，不可勾选'}</span>
+        <span>{value.docIds?.length ? `已勾选 ${value.docIds.length} 篇文档` : unreadable ? `${unreadable} 个文件读不出文字（图片、压缩包、老式 Office 等），不能勾选` : '勾选文档后，回答只依据这些文档'}</span>
         {value.docIds?.length ? (
           <button className="text-brand hover:underline" onClick={() => onChange({}, true)}>
             清除勾选

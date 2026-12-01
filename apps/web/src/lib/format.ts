@@ -112,8 +112,9 @@ export function fmtBytes(n: number): string {
   return `${(n / 1024 ** 3).toFixed(1)} GB`
 }
 
+/** 带完整单位的大小：小文件显示 B / KB，不再一律凑成「0.0 MB」 */
 export function fmtSizeLong(n: number): string {
-  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${(n / 1024 ** 2).toFixed(1)} MB`
+  return fmtBytes(n)
 }
 
 export const today = () => todayStr()

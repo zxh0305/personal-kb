@@ -13,12 +13,14 @@ import {
   type SearchResults,
   type Settings,
   type TodoDto,
+  PLAIN_TEXT_EXTS,
 } from '@zhiji/shared'
 import type { Client } from '@libsql/client'
 import { ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
 import { getSetting, setSetting } from '../lib/repo.ts'
 import { toTodo, viewWhere } from './todos.ts'
+import { extractDocText } from '../lib/extract.ts'
 
 const CATEGORY_META: Record<string, string> = {
   技术文档: '架构 / 接口 / 设计说明',
@@ -238,7 +240,7 @@ export function appRoutes(db: Client, dataDir: string) {
       [like],
     )
 
-    // 文档内容搜索：md / txt 直接读文件匹配（个人知识库规模下开销可接受）。
+    // 文档内容搜索：纯文本类（md / txt / 网页 / 代码配置）直接读文件匹配（个人知识库规模下开销可接受）。
     // 名字命中的补充片段；内容命中的名字未收录时补进结果（总数上限 12）。
     const docsDir = join(dataDir, 'docs')
     const snippetMap = new Map<string, string>()
@@ -248,8 +250,9 @@ export function appRoutes(db: Client, dataDir: string) {
       `SELECT d.*, c.name AS cat_name, p.name AS parent_name FROM documents d
        JOIN doc_categories c ON c.id = d.category_id
        LEFT JOIN doc_categories p ON p.id = c.parent_id
-       WHERE d.deleted_at IS NULL AND d.ext IN ('md', 'txt')
+       WHERE d.deleted_at IS NULL AND d.ext IN (${PLAIN_TEXT_EXTS.map(() => '?').join(', ')})
        ORDER BY d.updated_at DESC LIMIT 300`,
+      [...PLAIN_TEXT_EXTS],
     )
     for (const row of contentRows.rows) {
       const id = String(row.id)
@@ -257,7 +260,8 @@ export function appRoutes(db: Client, dataDir: string) {
       if (!key || key.includes('/') || key.includes('..')) continue
       let content: string
       try {
-        content = await readFile(join(docsDir, key), 'utf8')
+        // 网页先去掉标签和脚本，只拿正文来匹配
+        content = ['html', 'htm'].includes(String(row.ext)) ? ((await extractDocText(join(docsDir, key), String(row.ext))) ?? '') : await readFile(join(docsDir, key), 'utf8')
       } catch {
         continue
       }

@@ -1,19 +1,22 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 import {
-  ALLOWED_DOC_EXT,
   DocCategoryInput,
   DocCategoryPatch,
   DocCreateInput,
   DocListQuery,
   DocUpdateInput,
   MAX_UPLOAD_BYTES,
+  extsOfKind,
+  isKnownExt,
+  isPlainTextFile,
   newId,
   type DocCategoryDto,
   type DocCategoryWithCount,
   type DocExt,
   type DocVersionDto,
   type DocumentDto,
+  type FileKind,
   type TrashItemDto,
 } from '@zhiji/shared'
 import type { Client } from '@libsql/client'
@@ -28,6 +31,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { ApiError, conflict, notFound, ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
+import { extractDocText } from '../lib/extract.ts'
 import { ensureDefaultCategory, liftChildren } from '../lib/repo.ts'
 import { md2docx } from '../lib/md2docx.ts'
 
@@ -46,7 +50,7 @@ function toDoc(row: Record<string, unknown>): DocumentDto {
     name: String(row.name),
     categoryId: String(row.category_id),
     categoryPath: parent ? `${parent} / ${cat}` : cat,
-    ext: String(row.ext) as DocExt,
+    ext: String(row.ext),
     mime: String(row.mime),
     sizeBytes: Number(row.size_bytes),
     pageCount: row.page_count == null ? null : Number(row.page_count),
@@ -69,7 +73,7 @@ function toCategory(row: Record<string, unknown>): DocCategoryDto {
   }
 }
 
-const MIME: Record<DocExt, string> = {
+const MIME: Record<string, string> = {
   pdf: 'application/pdf',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -77,7 +81,50 @@ const MIME: Record<DocExt, string> = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   md: 'text/markdown; charset=utf-8',
   txt: 'text/plain; charset=utf-8',
+  html: 'text/html; charset=utf-8',
+  htm: 'text/html; charset=utf-8',
+  csv: 'text/csv; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  xml: 'application/xml; charset=utf-8',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xls: 'application/vnd.ms-excel',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  ico: 'image/x-icon',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  zip: 'application/zip',
+  gz: 'application/gzip',
+  tar: 'application/x-tar',
 }
+/** 不认识的类型一律按二进制流下发（浏览器会下载而不是尝试解析） */
+const mimeFor = (ext: string): string => MIME[ext.toLowerCase()] ?? 'application/octet-stream'
+
+/** 文件名 → 扩展名（小写、不含点）。只认纯字母数字：别的（带空格、符号、超长）当作没有扩展名 */
+function extOf(fileName: string): string {
+  const raw = extname(fileName).slice(1).toLowerCase()
+  return /^[a-z0-9]{1,8}$/.test(raw) ? raw : ''
+}
+/** 有扩展名时去掉扩展名当文档名；没有扩展名（Makefile、.gitignore）就用完整文件名 */
+const baseNameOf = (fileName: string, ext: string) => (ext ? fileName.slice(0, fileName.length - ext.length - 1) : fileName) || fileName
+
+/** 浏览器里直接打开 html / svg 等于运行别人写的页面：加 sandbox 让脚本跑不起来、也拿不到本站的登录态 */
+const SANDBOX_CSP = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+const needsSandbox = (ext: string) => ['html', 'htm', 'svg', 'xhtml', 'xml'].includes(ext.toLowerCase())
 
 /** 读取 PDF 首页对象里的 /Type /Pages 计数（粗略但无需第三方库） */
 export function countPdfPages(buf: Buffer): number | null {
@@ -184,7 +231,7 @@ export function docRoutes(db: Client, docsDir: string) {
     return {
       id: String(row.id),
       docId: String(row.doc_id),
-      ext: String(row.ext) as DocExt,
+      ext: String(row.ext),
       sizeBytes: Number(row.size_bytes),
       label: String(row.label ?? ''),
       createdAt: Number(row.created_at),
@@ -384,6 +431,18 @@ export function docRoutes(db: Client, docsDir: string) {
       args.push(`%${q.q}%`)
     }
     if (q.starred) where.push(' AND d.starred = 1')
+    if (q.kind) {
+      // 按种类：other = 所有不认识的扩展名（含没有扩展名的）
+      const exts = extsOfKind(q.kind)
+      if (exts) {
+        where.push(` AND d.ext IN (${exts.map(() => '?').join(', ')})`)
+        args.push(...exts)
+      } else {
+        const known = (['pdf', 'word', 'ppt', 'markdown', 'text', 'html', 'sheet', 'image', 'audio', 'video', 'archive'] as FileKind[]).flatMap((k) => extsOfKind(k) ?? [])
+        where.push(` AND d.ext NOT IN (${known.map(() => '?').join(', ')})`)
+        args.push(...known)
+      }
+    }
     if (q.ext) {
       // 预定义组：office = doc/docx/ppt/pptx；其余按精确扩展名（可逗号分隔多个）
       const exts = q.ext === 'office' ? ['doc', 'docx', 'ppt', 'pptx'] : q.ext.split(',').map((e) => e.trim()).filter(Boolean)
@@ -515,10 +574,8 @@ export function docRoutes(db: Client, docsDir: string) {
     const rawCategory = form['categoryId']
     if (!(file instanceof File)) throw new ApiError(400, 'VALIDATION', '请选择要上传的文件')
 
-    const ext = extname(file.name).slice(1).toLowerCase()
-    if (!(ALLOWED_DOC_EXT as readonly string[]).includes(ext)) {
-      throw new ApiError(415, 'UNSUPPORTED_TYPE', `不支持的文件类型 .${ext || '?'}，支持 PDF / Word / PPT / Markdown / TXT`)
-    }
+    // 什么类型都能存，像放在本地磁盘一样；能不能预览 / 给 AI 读由扩展名决定
+    const ext = extOf(file.name)
     if (file.size > MAX_UPLOAD_BYTES) {
       throw new ApiError(413, 'FILE_TOO_LARGE', `文件超过 50MB 上限（当前 ${(file.size / 1024 / 1024).toFixed(1)}MB）`)
     }
@@ -532,19 +589,17 @@ export function docRoutes(db: Client, docsDir: string) {
     if (!cat.rows.length) throw notFound('目标分类')
 
     const bytes = Buffer.from(await file.arrayBuffer())
-    const extTyped = ext as DocExt
     const id = newId('doc')
-    const storageKey = `${id}.${extTyped}`
+    const storageKey = ext ? `${id}.${ext}` : id
     await writeFile(join(docsDir, storageKey), bytes)
 
-    const pageCount = extTyped === 'pdf' ? countPdfPages(bytes) : null
+    const pageCount = ext === 'pdf' ? countPdfPages(bytes) : null
     const now = Date.now()
-    const baseName = file.name.replace(/\.[^.]+$/, '') || file.name
     await db.execute(
       `INSERT INTO documents(id, name, category_id, ext, mime, size_bytes, storage_key, page_count,
                              starred, last_viewed_at, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
-      [id, baseName, categoryId, extTyped, MIME[extTyped], bytes.length, storageKey, pageCount, now, now],
+      [id, baseNameOf(file.name, ext), categoryId, ext, mimeFor(ext), bytes.length, storageKey, pageCount, now, now],
     )
     const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
     return ok(c, toDoc(r.rows[0]), 201)
@@ -618,19 +673,15 @@ export function docRoutes(db: Client, docsDir: string) {
     const form = await c.req.parseBody()
     const file = form['file']
     if (!(file instanceof File)) throw new ApiError(400, 'VALIDATION', '请选择用来替换的文件')
-    const ext = extname(file.name).slice(1).toLowerCase()
-    if (!(ALLOWED_DOC_EXT as readonly string[]).includes(ext)) {
-      throw new ApiError(415, 'UNSUPPORTED_TYPE', `不支持的文件类型 .${ext || '?'}，支持 PDF / Word / PPT / Markdown / TXT`)
-    }
+    const ext = extOf(file.name)
     if (file.size > MAX_UPLOAD_BYTES) {
       throw new ApiError(413, 'FILE_TOO_LARGE', `文件超过 50MB 上限（当前 ${(file.size / 1024 / 1024).toFixed(1)}MB）`)
     }
     if (file.size === 0) throw new ApiError(400, 'VALIDATION', '文件内容为空')
 
     const bytes = Buffer.from(await file.arrayBuffer())
-    const extTyped = ext as DocExt
     const oldKey = String(cur.rows[0].storage_key ?? '')
-    const newKey = `${id}.${extTyped}`
+    const newKey = ext ? `${id}.${ext}` : id
     // 先留档旧文件再覆盖（同扩展名时旧内容会被 writeFile 覆盖，顺序不能反）
     await snapshotVersion(id, oldKey, '替换文件')
     await writeFile(join(docsDir, newKey), bytes)
@@ -641,10 +692,10 @@ export function docRoutes(db: Client, docsDir: string) {
     }
     await rm(join(dirname(docsDir), 'preview', `${id}.pdf`), { force: true }).catch(() => {})
 
-    const pageCount = extTyped === 'pdf' ? countPdfPages(bytes) : null
+    const pageCount = ext === 'pdf' ? countPdfPages(bytes) : null
     await db.execute(
       'UPDATE documents SET ext = ?, mime = ?, storage_key = ?, size_bytes = ?, page_count = ?, updated_at = ? WHERE id = ?',
-      [extTyped, MIME[extTyped], newKey, bytes.length, pageCount, Date.now(), id],
+      [ext, mimeFor(ext), newKey, bytes.length, pageCount, Date.now(), id],
     )
     const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
     return ok(c, toDoc(r.rows[0]))
@@ -789,6 +840,29 @@ export function docRoutes(db: Client, docsDir: string) {
   })
 
   /** 原始文件：inline 供预览，?download=1 时以附件下载 */
+  /** 压缩包预览：列出 zip 里的条目（不解压落盘；上限 500 条，超出的只给总数） */
+  app.get('/public/:id/archive', async (c) => {
+    const r = await db.execute(
+      'SELECT name, ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL',
+      [c.req.param('id')],
+    )
+    if (!r.rows.length) throw notFound('文档')
+    const row = r.rows[0]
+    const ext = String(row.ext)
+    if (ext !== 'zip') throw new ApiError(415, 'UNSUPPORTED_TYPE', `.${ext || '?'} 不是 zip，无法列出内容`)
+    if (!row.storage_key) throw new ApiError(404, 'NOT_FOUND', '这是示例数据，未附带文件本体')
+    const { default: JSZip } = await import('jszip')
+    const zip = await JSZip.loadAsync(await readFile(join(docsDir, String(row.storage_key))))
+    const LIMIT = 500
+    const all = Object.values(zip.files).filter((f) => !f.dir)
+    // 解压后的大小在 JSZip 里是内部字段，读不到就给 0，前端会隐藏
+    const entries = all.slice(0, LIMIT).map((f) => ({
+      name: f.name,
+      sizeBytes: Number((f as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize) || 0,
+    }))
+    return ok(c, { entries, total: all.length, truncated: all.length > LIMIT })
+  })
+
   app.get('/public/:id/file', async (c) => {
     const r = await db.execute(
       'SELECT name, ext, mime, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL',
@@ -807,7 +881,8 @@ export function docRoutes(db: Client, docsDir: string) {
       throw new ApiError(404, 'NOT_FOUND', '文件本体不存在，可能已被移动或删除')
     }
     const ext = String(row.ext)
-    const name = `${row.name}.${ext}`
+    // 文档名存的是去掉扩展名后的部分（report.v2.pdf → report.v2）；没有扩展名的文件名原样存
+    const name = ext ? `${String(row.name)}.${ext}` : String(row.name)
     const disposition =
       c.req.query('download') === '1'
         ? `attachment; filename*=UTF-8''${encodeURIComponent(name)}`
@@ -817,11 +892,12 @@ export function docRoutes(db: Client, docsDir: string) {
     return new Response(body, {
       status: 200,
       headers: {
-        'content-type': String(row.mime),
+        'content-type': String(row.mime) || mimeFor(ext),
         'content-length': String(size),
         'content-disposition': disposition,
         'cache-control': 'private, max-age=0, must-revalidate',
         'x-content-type-options': 'nosniff',
+        ...(needsSandbox(ext) ? { 'content-security-policy': SANDBOX_CSP } : {}),
       },
     })
   })
@@ -833,7 +909,7 @@ export function docRoutes(db: Client, docsDir: string) {
     if (!r.rows.length) throw notFound('文档')
     const row = r.rows[0]
     const ext = String(row.ext)
-    if (!['pptx', 'ppt', 'doc', 'docx'].includes(ext)) {
+    if (!['pptx', 'ppt', 'doc', 'docx', 'xls'].includes(ext)) {
       throw new ApiError(415, 'UNSUPPORTED_TYPE', `${ext.toUpperCase()} 无需转换（已内置预览）`)
     }
     if (!row.storage_key) {
@@ -903,14 +979,16 @@ export function docRoutes(db: Client, docsDir: string) {
     )
     if (!r.rows.length) throw notFound('文档')
     const row = r.rows[0]
-    if (!['md', 'txt'].includes(String(row.ext))) {
-      throw new ApiError(415, 'UNSUPPORTED_TYPE', '仅 Markdown / TXT 支持文本接口')
+    const ext = String(row.ext)
+    if (!(isPlainTextFile(ext) || ext === 'xlsx')) {
+      throw new ApiError(415, 'UNSUPPORTED_TYPE', `.${ext || '?'} 文件没有可直接读取的文本`)
     }
     if (!row.storage_key) {
       throw new ApiError(404, 'NOT_FOUND', '这是示例数据，未附带文件本体；上传真实文件后即可预览')
     }
     try {
-      const content = await readFile(join(docsDir, String(row.storage_key)), 'utf8')
+      // xlsx 是压缩包，转成 Markdown 表格给阅读器 / AI 用；其余都是直接读
+      const content = ext === 'xlsx' ? ((await extractDocText(join(docsDir, String(row.storage_key)), 'xlsx')) ?? '') : await readFile(join(docsDir, String(row.storage_key)), 'utf8')
       return ok(c, { content })
     } catch {
       throw new ApiError(404, 'NOT_FOUND', '文件本体不存在，可能已被移动或删除')
@@ -951,7 +1029,7 @@ export function docRoutes(db: Client, docsDir: string) {
     return new Response(body, {
       status: 200,
       headers: {
-        'content-type': MIME[ext as DocExt] ?? 'application/octet-stream',
+        'content-type': mimeFor(ext),
         'content-length': String(size),
         'content-disposition': disposition,
         'cache-control': 'private, max-age=3600',
@@ -988,7 +1066,7 @@ export function docRoutes(db: Client, docsDir: string) {
     const pageCount = versionExt === 'pdf' ? countPdfPages(bytes) : null
     await db.execute(
       'UPDATE documents SET ext = ?, mime = ?, storage_key = ?, size_bytes = ?, page_count = ?, updated_at = ? WHERE id = ?',
-      [versionExt, MIME[versionExt as DocExt], newKey, bytes.length, pageCount, Date.now(), id],
+      [versionExt, mimeFor(versionExt), newKey, bytes.length, pageCount, Date.now(), id],
     )
     const r = await db.execute(`${DOC_SELECT} AND d.id = ?`, [id])
     return ok(c, toDoc(r.rows[0]))

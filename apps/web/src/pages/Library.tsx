@@ -19,11 +19,11 @@ import {
   X,
 } from 'lucide-react'
 import {
-  ALLOWED_DOC_EXT,
   MAX_UPLOAD_BYTES,
   type DocCategoryWithCount,
   type DocSort,
   type DocumentDto,
+  type FileKind,
 } from '@zhiji/shared'
 import { AppShell, NewMenu } from '@/components/AppShell'
 import { Dropdown, MenuItem, MenuDivider } from '@/components/Dropdown'
@@ -31,19 +31,12 @@ import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/States'
 import { Modal, Field } from '@/components/Modal'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SearchBox } from '@/components/todo-ui'
-import { FileIcon } from '@/components/FileIcon'
+import { FileIcon, KIND_FILTERS } from '@/components/FileIcon'
 import { useToast } from '@/components/Toast'
 import { api, upload } from '@/lib/api'
 import { fmtBytes, fmtTime } from '@/lib/format'
 import { useInvalidate } from '@/lib/queries'
 import { Link } from '@/lib/router'
-
-const EXT_FILTERS = [
-  { key: 'md', label: 'Markdown' },
-  { key: 'pdf', label: 'PDF' },
-  { key: 'doc,docx', label: 'Word' },
-  { key: 'ppt,pptx', label: 'PPT' },
-] as const
 
 const SORT_LABEL: Record<DocSort, string> = {
   modified: '最近修改',
@@ -60,8 +53,8 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<DocSort>('modified')
   const [mode, setMode] = useState<'list' | 'grid'>('list')
-  /** 类型筛选：undefined=全部 */
-  const [extFilter, setExtFilter] = useState<string | undefined>()
+  /** 类型筛选（按文件种类）：undefined=全部 */
+  const [kindFilter, setKindFilter] = useState<FileKind | undefined>()
   const [newMdOpen, setNewMdOpen] = useState(false)
   const [uploadOpen, setUploadOpen] = useState(query.get('upload') === '1')
   const [catModal, setCatModal] = useState(false)
@@ -105,12 +98,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
-    if (!(ALLOWED_DOC_EXT as readonly string[]).includes(ext)) {
-      toast.error(`不支持的文件类型 .${ext || '?'}，支持 PDF / Word / PPT / Markdown / TXT`)
-      return
-    }
-    if (file.size > 50 * 1024 * 1024) {
+    if (file.size > MAX_UPLOAD_BYTES) {
       toast.error(`${file.name}：超过 50MB`)
       return
     }
@@ -127,10 +115,10 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
   const cats = useQuery({ queryKey: ['doc-categories'], queryFn: () => api.get<DocCategoryWithCount[]>('/library/categories') })
   const storage = useQuery({ queryKey: ['doc-storage'], queryFn: () => api.get<{ usedBytes: number; quotaBytes: number; docCount: number }>('/library/storage') })
   const docs = useQuery({
-    queryKey: ['docs', catId ?? '', debouncedQ, sort, extFilter ?? ''],
+    queryKey: ['docs', catId ?? '', debouncedQ, sort, kindFilter ?? ''],
     queryFn: () => {
       const p = new URLSearchParams({ limit: '300', sort })
-      if (extFilter) p.set('ext', extFilter)
+      if (kindFilter) p.set('kind', kindFilter)
       if (catId) p.set('categoryId', catId)
       if (debouncedQ) p.set('q', debouncedQ)
       return api.get<{ items: DocumentDto[]; total: number }>(`/library?${p}`)
@@ -433,12 +421,12 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
               </div>
             )}
             <div className="flex flex-wrap items-center gap-1">
-              {EXT_FILTERS.map((f) => (
+              {KIND_FILTERS.map((f) => (
                 <button
                   key={f.key}
-                  onClick={() => setExtFilter(extFilter === f.key ? undefined : f.key)}
+                  onClick={() => setKindFilter(kindFilter === f.key ? undefined : f.key)}
                   className={`rounded-full border px-2.5 py-[3px] text-[11.5px] transition-colors ${
-                    extFilter === f.key ? 'border-ink bg-ink text-white' : 'border-line bg-card text-ink-2 hover:border-edge'
+                    kindFilter === f.key ? 'border-ink bg-ink text-white' : 'border-line bg-card text-ink-2 hover:border-edge'
                   }`}
                 >
                   {f.label}
@@ -519,7 +507,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
             {docs.data && docs.data.items.length === 0 && (
               <EmptyState
                 title={debouncedQ ? `没有找到与「${debouncedQ}」相关的文档` : '这里还没有文档'}
-                hint={debouncedQ ? '换个关键词，或上传新的文档。' : '支持 PDF / Word / PPT / Markdown / TXT，单文件不超过 50MB。'}
+                hint={debouncedQ ? '换个关键词，或上传新的文件。' : '任何类型都能存，像放在本地一样；单文件不超过 50MB。'}
                 icon={<FileQuestion size={20} />}
                 action={
                   <button className="btn btn-primary" onClick={() => setUploadOpen(true)}>
@@ -752,7 +740,6 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
         ref={replaceInputRef}
         type="file"
         className="hidden"
-        accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt"
         onChange={onReplacePicked}
         aria-hidden="true"
         tabIndex={-1}
@@ -929,12 +916,8 @@ function UploadModal({
     const incoming = Array.from(list)
     const problems: string[] = []
     const ok: File[] = []
+    // 什么类型都收（像放在本地磁盘一样）；只拦体积超限和空文件
     for (const f of incoming) {
-      const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
-      if (!(ALLOWED_DOC_EXT as readonly string[]).includes(ext)) {
-        problems.push(`${f.name}：不支持的类型`)
-        continue
-      }
       if (f.size > MAX_UPLOAD_BYTES) {
         problems.push(`${f.name}：超过 50MB`)
         continue
@@ -1014,13 +997,12 @@ function UploadModal({
           <UploadCloud size={20} />
         </div>
         <div className="text-[13.5px] font-medium">点击或拖拽文件到这里</div>
-        <div className="text-[11.5px] text-ink-3">支持 PDF / Word / PPT / Markdown / TXT，单文件不超过 50 MB</div>
+        <div className="text-[11.5px] text-ink-3">任何类型的文件都能存，像放在本地一样；文档 / 网页 / 图片 / 表格等可直接预览。单文件不超过 50 MB</div>
         <input
           ref={inputRef}
           type="file"
           multiple
           className="hidden"
-          accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt"
           onChange={(e) => {
             if (e.target.files) addFiles(e.target.files)
             e.target.value = ''

@@ -178,9 +178,97 @@ export type NoteListQuery = z.infer<typeof NoteListQuery>
 
 /* ---------- 知识库 ---------- */
 
-export const ALLOWED_DOC_EXT = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'md', 'txt'] as const
-export type DocExt = (typeof ALLOWED_DOC_EXT)[number]
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+/** 文档扩展名（小写、不含点）；没有扩展名的文件是空字符串 */
+export type DocExt = string
+
+/**
+ * 文件种类：知识库像本地磁盘一样什么都能存，不限制类型；
+ * 种类只决定三件事 —— 图标怎么画、能不能在这里预览、AI 能不能读出文字。
+ */
+export const FILE_KINDS = ['pdf', 'word', 'ppt', 'markdown', 'text', 'html', 'sheet', 'image', 'audio', 'video', 'archive', 'other'] as const
+export type FileKind = (typeof FILE_KINDS)[number]
+
+const TEXT_EXTS = ['txt', 'log', 'json', 'xml', 'yaml', 'yml', 'toml', 'ini', 'conf', 'cfg', 'env', 'sh', 'bash', 'zsh', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'py', 'rb', 'java', 'kt', 'go', 'rs', 'c', 'h', 'cpp', 'hpp', 'cs', 'php', 'swift', 'sql', 'css', 'scss', 'less', 'vue', 'svelte']
+const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico', 'heic', 'heif', 'tif', 'tiff']
+const AUDIO_EXTS = ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac']
+const VIDEO_EXTS = ['mp4', 'mov', 'webm', 'mkv', 'm4v', 'avi']
+const ARCHIVE_EXTS = ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'jar']
+
+/** 每个种类包含的扩展名（筛选用）；word / ppt / sheet 里的老格式单列在 kind 里判断 */
+export const EXTS_BY_KIND: Record<Exclude<FileKind, 'word' | 'ppt' | 'sheet' | 'other'>, string[]> = {
+  pdf: ['pdf'],
+  markdown: ['md'],
+  text: TEXT_EXTS,
+  html: ['html', 'htm'],
+  image: IMAGE_EXTS,
+  audio: AUDIO_EXTS,
+  video: VIDEO_EXTS,
+  archive: ARCHIVE_EXTS,
+}
+const SHEET_EXTS = ['xlsx', 'xls', 'csv']
+/** 所有「认识」的扩展名：不在这里面的就是 other */
+const KNOWN_EXTS = new Set([...Object.values(EXTS_BY_KIND).flat(), 'doc', 'docx', 'ppt', 'pptx', ...SHEET_EXTS])
+
+export const FILE_KIND_LABEL: Record<FileKind, string> = {
+  pdf: 'PDF',
+  word: 'Word 文档',
+  ppt: 'PPT',
+  markdown: 'Markdown',
+  text: '文本',
+  html: '网页',
+  sheet: '表格',
+  image: '图片',
+  audio: '音频',
+  video: '视频',
+  archive: '压缩包',
+  other: '文件',
+}
+
+export function fileKindOf(ext: string): FileKind {
+  const e = ext.toLowerCase()
+  if (e === 'pdf') return 'pdf'
+  if (e === 'doc' || e === 'docx') return 'word'
+  if (e === 'ppt' || e === 'pptx') return 'ppt'
+  if (e === 'md') return 'markdown'
+  if (e === 'html' || e === 'htm') return 'html'
+  if (SHEET_EXTS.includes(e)) return 'sheet'
+  if (IMAGE_EXTS.includes(e)) return 'image'
+  if (AUDIO_EXTS.includes(e)) return 'audio'
+  if (VIDEO_EXTS.includes(e)) return 'video'
+  if (ARCHIVE_EXTS.includes(e)) return 'archive'
+  if (TEXT_EXTS.includes(e)) return 'text'
+  return 'other'
+}
+
+/** 某个种类对应的扩展名列表；other 返回 null（表示「不认识的所有」） */
+export function extsOfKind(kind: FileKind): string[] | null {
+  if (kind === 'word') return ['doc', 'docx']
+  if (kind === 'ppt') return ['ppt', 'pptx']
+  if (kind === 'sheet') return SHEET_EXTS
+  if (kind === 'other') return null
+  return EXTS_BY_KIND[kind]
+}
+export function isKnownExt(ext: string): boolean {
+  return KNOWN_EXTS.has(ext.toLowerCase())
+}
+
+/** 能提取出文字的格式：AI 分析 / 作为问答参考 / 全文检索的前提 */
+export function isTextExtractable(ext: string): boolean {
+  const kind = fileKindOf(ext)
+  return kind === 'pdf' || kind === 'markdown' || kind === 'html' || kind === 'text' || ['docx', 'pptx', 'xlsx', 'csv'].includes(ext.toLowerCase())
+}
+
+/** 不用解析、直接读就是文字的格式（全文检索按名字之外的内容匹配时只看这些，开销小） */
+export function isPlainTextFile(ext: string): boolean {
+  return PLAIN_TEXT_EXTS.includes(ext.toLowerCase())
+}
+export const PLAIN_TEXT_EXTS: readonly string[] = ['md', 'csv', ...EXTS_BY_KIND.text, ...EXTS_BY_KIND.html]
+
+/** 浏览器 <img> 能直接显示的图片格式 */
+export function isBrowserImage(ext: string): boolean {
+  return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico'].includes(ext.toLowerCase())
+}
 
 export const DocSort = z.enum(['modified', 'created', 'name', 'size'])
 export type DocSort = z.infer<typeof DocSort>
@@ -236,8 +324,10 @@ export type DocUpdateInput = z.infer<typeof DocUpdateInput>
 export const DocListQuery = PagedQuery.extend({
   q: z.string().max(100).optional(),
   categoryId: z.union([Id, z.literal('none')]).optional(),
-  /** 按文件类型筛选：pdf / docx / pptx / md … 或 office / sheet 这类预定义组 */
-  ext: z.string().max(20).optional(),
+  /** 按扩展名筛选（可逗号分隔多个）；office = doc/docx/ppt/pptx */
+  ext: z.string().max(40).optional(),
+  /** 按文件种类筛选：word / image / other … 见 FileKind */
+  kind: z.enum(FILE_KINDS).optional(),
   sort: DocSort.default('modified'),
   starred: z.coerce.boolean().optional(),
 })

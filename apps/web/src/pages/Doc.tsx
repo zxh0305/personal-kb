@@ -2,9 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowUpRight,
+  AudioLines,
   ChevronLeft,
   ChevronRight,
+  Code,
   Download,
+  Eye,
+  FileArchive,
   FileQuestion,
   Highlighter,
   History,
@@ -17,7 +21,10 @@ import {
   RefreshCw,
   Sparkles,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
+import { FILE_KIND_LABEL, fileKindOf, isBrowserImage, isTextExtractable } from '@zhiji/shared'
 import type { AiAnalysisKind, DocVersionDto, DocumentDto } from '@zhiji/shared'
 import { AppShell } from '@/components/AppShell'
 import { ErrorBlock, LoadingBlock } from '@/components/States'
@@ -180,7 +187,7 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
                 <Download size={14} /> 下载 Word
               </button>
             )}
-            {['md', 'txt', 'docx', 'pdf', 'pptx'].includes(d.ext) && (
+            {isTextExtractable(d.ext) && (
               <button
                 className={`btn btn-ghost ${aiOpen ? '!border-brand !text-brand' : ''}`}
                 onClick={() => setAiOpen((v) => !v)}
@@ -211,7 +218,6 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
         ref={replaceInputRef}
         type="file"
         className="hidden"
-        accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt"
         onChange={onReplacePicked}
         aria-hidden="true"
         tabIndex={-1}
@@ -250,7 +256,7 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
             ) : (
               <Viewer doc={d} />
             )}
-            {aiOpen && ['md', 'txt', 'docx', 'pdf', 'pptx'].includes(d.ext) && <DocAiPanel doc={d} />}
+            {aiOpen && isTextExtractable(d.ext) && <DocAiPanel doc={d} />}
             <div className="mt-3 flex items-center justify-between px-1 text-[12px] text-ink-3">
               <button className="flex items-center gap-1 hover:text-brand" onClick={() => navigate('/library')}>
                 <ChevronLeft size={13} /> 返回知识库
@@ -264,7 +270,7 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
               <h3 className="mb-3 text-[13px] font-semibold">文档信息</h3>
               {(
                 [
-                  ['类型', `${d.ext.toUpperCase()} 文档`],
+                  ['类型', d.ext ? `${FILE_KIND_LABEL[fileKindOf(d.ext)]}（.${d.ext}）` : FILE_KIND_LABEL.other],
                   ['所属分类', d.categoryPath],
                   ['大小', fmtSizeLong(d.sizeBytes)],
                   ...(d.pageCount ? [['页数', `${d.pageCount} 页`]] : []),
@@ -374,18 +380,287 @@ function openInApp(d: DocumentDto) {
 
 /* ======================= 预览器 ======================= */
 
+/** 每种文件都能预览：能渲染的直接渲染，不能渲染的至少给出文件信息和下载 */
 function Viewer({ doc }: { doc: DocumentDto }) {
-  switch (doc.ext) {
+  switch (fileKindOf(doc.ext)) {
     case 'pdf':
       return <PdfViewer url={`/api/library/public/${doc.id}/file`} pageCountHint={doc.pageCount} />
-    case 'doc':
-    case 'docx':
+    case 'word':
     case 'ppt':
-    case 'pptx':
       return <OfficeViewer doc={doc} />
-    default:
+    case 'sheet':
+      // 老版 xls 是二进制：有 LibreOffice 就高保真渲染，没有就退到信息卡；xlsx / csv 用内置表格
+      return doc.ext === 'xls' ? <OfficeViewer doc={doc} /> : <SheetViewer doc={doc} />
+    case 'html':
+      return <HtmlViewer doc={doc} />
+    case 'image':
+      return <ImageViewer doc={doc} />
+    case 'audio':
+    case 'video':
+      return <MediaViewer doc={doc} />
+    case 'archive':
+      return <ArchiveViewer doc={doc} />
+    case 'markdown':
+    case 'text':
       return <TextViewer doc={doc} />
+    default:
+      return (
+        <FileInfoViewer
+          doc={doc}
+          note="这类文件浏览器里打不开，但已经原样保存在本地。下载后用对应的程序打开就行。"
+        />
+      )
   }
+}
+
+/** 预览区统一高度：和对话 / 列表卡片一样撑满视口，内容在内部滚动 */
+const VIEWER_H = 'max(420px, calc(100vh - 260px))'
+
+/** 浏览器渲染不了的文件：至少把「这是什么」说清楚，并给出下载 */
+function FileInfoViewer({ doc, note }: { doc: DocumentDto; note?: string }) {
+  return (
+    <div className="card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center" style={{ minHeight: 420 }}>
+      <FileIcon ext={doc.ext} size={56} />
+      <p className="text-[15px] font-semibold">
+        {doc.name}
+        {doc.ext ? `.${doc.ext}` : ''}
+      </p>
+      <p className="text-[12.5px] text-ink-3">
+        {FILE_KIND_LABEL[fileKindOf(doc.ext)]} · {fmtSizeLong(doc.sizeBytes)} · 已原样保存在本地
+      </p>
+      {note && <p className="max-w-[420px] text-[12.5px] leading-relaxed text-ink-2">{note}</p>}
+      <div className="mt-2 flex gap-2">
+        <button className="btn btn-primary" onClick={() => setDownload(doc)}>
+          <Download size={14} /> 下载
+        </button>
+        <button className="btn btn-ghost" onClick={() => openInApp(doc)}>
+          <ArrowUpRight size={15} /> 用其它应用打开
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** 图片：适应窗口 / 原始大小切换；浏览器不认识的格式（heic、tiff）退到信息卡 */
+function ImageViewer({ doc }: { doc: DocumentDto }) {
+  const [actual, setActual] = useState(false)
+  const [failed, setFailed] = useState(!isBrowserImage(doc.ext))
+  if (failed) return <FileInfoViewer doc={doc} note={`浏览器显示不了 ${doc.ext.toUpperCase()} 图片；下载后用看图软件打开。`} />
+  return (
+    <div className="card flex flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-2 text-[12px] text-ink-3">
+        <span>点击图片可切换大小</span>
+        <button className="btn btn-ghost !py-1 !text-[12px]" onClick={() => setActual((v) => !v)}>
+          {actual ? <ZoomOut size={13} /> : <ZoomIn size={13} />} {actual ? '适应窗口' : '原始大小'}
+        </button>
+      </div>
+      <div className="scrollbar-thin flex min-h-0 items-start justify-center overflow-auto bg-sunken/40 p-6" style={{ height: VIEWER_H }}>
+        <img
+          src={`/api/library/public/${doc.id}/file`}
+          alt={doc.name}
+          draggable={false}
+          onError={() => setFailed(true)}
+          onClick={() => setActual((v) => !v)}
+          className={`cursor-zoom-in transition-[max-width] ${actual ? 'max-w-none' : 'max-w-full'}`}
+        />
+      </div>
+    </div>
+  )
+}
+
+/** 音频 / 视频：浏览器自带播放器；播不了的格式退到信息卡 */
+function MediaViewer({ doc }: { doc: DocumentDto }) {
+  const [failed, setFailed] = useState(false)
+  const isAudio = fileKindOf(doc.ext) === 'audio'
+  if (failed) return <FileInfoViewer doc={doc} note={`浏览器播不了 ${doc.ext.toUpperCase()}；下载后用本地播放器打开。`} />
+  const url = `/api/library/public/${doc.id}/file`
+  return (
+    <div className="card flex flex-col items-center justify-center gap-4 p-6" style={{ minHeight: 420 }}>
+      {isAudio ? (
+        <div className="flex flex-col items-center gap-4">
+          <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-warn-soft text-warn">
+            <AudioLines size={28} />
+          </span>
+          <audio src={url} controls onError={() => setFailed(true)} className="w-[420px] max-w-full" />
+        </div>
+      ) : (
+        <video src={url} controls onError={() => setFailed(true)} className="w-full max-h-[70vh] rounded-xl bg-black" />
+      )}
+      <p className="text-[12px] text-ink-3">
+        {FILE_KIND_LABEL[fileKindOf(doc.ext)]} · {doc.ext.toUpperCase()} · {fmtSizeLong(doc.sizeBytes)}
+      </p>
+    </div>
+  )
+}
+
+/** 网页：在沙箱 iframe 里渲染（脚本不运行、不加载外部资源），也可以切到源码 */
+function HtmlViewer({ doc }: { doc: DocumentDto }) {
+  const [mode, setMode] = useState<'render' | 'source'>('render')
+  const [src, setSrc] = useState<string | null>(null)
+  useEffect(() => {
+    if (mode !== 'source') return
+    let cancelled = false
+    api
+      .get<{ content: string }>(`/library/public/${doc.id}/text`)
+      .then((r) => !cancelled && setSrc(r.content))
+      .catch((e: Error) => !cancelled && setSrc(`（读取失败：${e.message}）`))
+    return () => {
+      cancelled = true
+    }
+  }, [mode, doc.id, doc.updatedAt])
+  return (
+    <div className="card flex flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-2 text-[12px] text-ink-3">
+        <span className="truncate">网页在隔离的沙箱里显示：脚本不会运行，也不会加载外部资源</span>
+        <div className="flex shrink-0 rounded-lg border border-line p-0.5" role="tablist">
+          {(
+            [
+              ['render', Eye],
+              ['source', Code],
+            ] as const
+          ).map(([m, Icon]) => (
+            <button
+              key={m}
+              role="tab"
+              aria-selected={mode === m}
+              onClick={() => setMode(m)}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] transition-colors ${mode === m ? 'bg-raise font-medium text-ink' : 'text-ink-3 hover:text-ink'}`}
+            >
+              <Icon size={12} /> {m === 'render' ? '渲染' : '源码'}
+            </button>
+          ))}
+        </div>
+      </div>
+      {mode === 'render' ? (
+        <iframe title={doc.name} src={`/api/library/public/${doc.id}/file`} sandbox="" className="w-full border-0 bg-white" style={{ height: VIEWER_H }} />
+      ) : (
+        <pre className="scrollbar-thin m-0 overflow-auto p-5 font-mono text-[12.5px] leading-relaxed text-ink" style={{ height: VIEWER_H }}>
+          {src === null ? '加载中…' : src}
+        </pre>
+      )}
+    </div>
+  )
+}
+
+/** 表格：xlsx 由服务端转成表格，csv 在这里转；都只读，下载后可编辑 */
+function SheetViewer({ doc }: { doc: DocumentDto }) {
+  const [state, setState] = useState<{ s: 'loading' } | { s: 'ok'; text: string; rows: number } | { s: 'error'; message: string }>({ s: 'loading' })
+  useEffect(() => {
+    let cancelled = false
+    setState({ s: 'loading' })
+    api
+      .get<{ content: string }>(`/library/public/${doc.id}/text`)
+      .then((r) => {
+        if (cancelled) return
+        const { table, rows } = doc.ext === 'csv' ? csvToTable(r.content) : { table: r.content, rows: r.content.split('\n').length }
+        setState({ s: 'ok', text: table, rows })
+      })
+      .catch((e: Error) => !cancelled && setState({ s: 'error', message: e.message }))
+    return () => {
+      cancelled = true
+    }
+  }, [doc.id, doc.ext, doc.updatedAt])
+  const html = useMemo(() => (state.s === 'ok' ? renderMarkdown(prepareMarkdown(state.text)) : ''), [state])
+  if (state.s === 'loading')
+    return (
+      <div className="card p-8" style={{ minHeight: 420 }}>
+        <LoadingBlock rows={6} label="正在读取表格…" />
+      </div>
+    )
+  if (state.s === 'error') return <FileInfoViewer doc={doc} note={state.message} />
+  return (
+    <div className="card flex flex-col overflow-hidden">
+      <div className="shrink-0 border-b border-line px-5 py-2.5 text-[12px] text-ink-3">表格预览 · {doc.ext.toUpperCase()} · 约 {state.rows} 行 · 只读，下载后可编辑</div>
+      <div className="scrollbar-thin md-body min-h-0 overflow-auto p-5 text-[13px]" style={{ height: VIEWER_H }} dangerouslySetInnerHTML={{ __html: html }} />
+    </div>
+  )
+}
+
+/** CSV → Markdown 表格（表头取第一行；支持双引号包裹）；最多渲染 500 行 */
+function csvToTable(csv: string): { table: string; rows: number } {
+  const lines = csv.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n').filter((l) => l.trim())
+  const parse = (line: string) => {
+    const cells: string[] = []
+    let cur = ''
+    let quoted = false
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]
+      if (quoted) {
+        if (ch === '"' && line[i + 1] === '"') {
+          cur += '"'
+          i++
+        } else if (ch === '"') quoted = false
+        else cur += ch
+      } else if (ch === '"') quoted = true
+      else if (ch === ',') {
+        cells.push(cur)
+        cur = ''
+      } else cur += ch
+    }
+    cells.push(cur)
+    return cells.map((c) => c.trim().replace(/\|/g, '\\|'))
+  }
+  const all = lines.map(parse)
+  const rows = all.slice(0, 500)
+  if (!rows.length) return { table: '（空表格）', rows: 0 }
+  const width = Math.max(...rows.map((r) => r.length))
+  const line = (r: string[]) => `| ${Array.from({ length: width }, (_, i) => r[i] ?? '').join(' | ')} |`
+  const table = [line(rows[0]), `| ${Array.from({ length: width }, () => '---').join(' | ')} |`, ...rows.slice(1).map(line)].join('\n')
+  return { table: all.length > rows.length ? `${table}\n\n…（共 ${all.length} 行，只显示前 ${rows.length} 行）` : table, rows: all.length }
+}
+
+interface ArchiveListing {
+  entries: { name: string; sizeBytes: number }[]
+  total: number
+  truncated: boolean
+}
+
+/** 压缩包：zip 列出里面的文件；其它格式退到信息卡 */
+function ArchiveViewer({ doc }: { doc: DocumentDto }) {
+  const listing = useQuery({
+    queryKey: ['doc-archive', doc.id, doc.updatedAt],
+    queryFn: () => api.get<ArchiveListing>(`/library/public/${doc.id}/archive`),
+    enabled: doc.ext === 'zip',
+    staleTime: Infinity,
+  })
+  if (doc.ext !== 'zip') return <FileInfoViewer doc={doc} note="这种压缩包暂时列不出里面的内容；下载后用解压软件打开。" />
+  if (listing.isLoading)
+    return (
+      <div className="card p-8" style={{ minHeight: 420 }}>
+        <LoadingBlock rows={6} label="正在读取压缩包目录…" />
+      </div>
+    )
+  if (listing.error || !listing.data) return <FileInfoViewer doc={doc} note={(listing.error as Error | undefined)?.message ?? '读取压缩包失败'} />
+  const { entries, total, truncated } = listing.data
+  const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name))
+  const slash = (name: string) => {
+    const i = name.lastIndexOf('/')
+    return i < 0 ? ['', name] : [name.slice(0, i + 1), name.slice(i + 1)]
+  }
+  return (
+    <div className="card flex flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-5 py-2.5 text-[12px] text-ink-3">
+        <FileArchive size={13} /> 压缩包内容 · 共 {total} 个文件{truncated ? `（只列出前 ${entries.length} 个）` : ''} · 下载后解压
+      </div>
+      <div className="scrollbar-thin min-h-0 overflow-auto p-2" style={{ height: VIEWER_H }}>
+        {sorted.length === 0 && <p className="px-3 py-10 text-center text-[12.5px] text-ink-3">压缩包是空的</p>}
+        {sorted.map((e) => {
+          const [dir, base] = slash(e.name)
+          const ext = base.includes('.') ? (base.split('.').pop() ?? '') : ''
+          return (
+            <div key={e.name} className="flex items-center gap-3 rounded-lg px-3 py-1.5 text-[13px] hover:bg-raise">
+              <FileIcon ext={ext} size={22} />
+              <span className="min-w-0 flex-1 truncate">
+                {dir && <span className="text-ink-3">{dir}</span>}
+                <span className="text-ink">{base}</span>
+              </span>
+              {e.sizeBytes > 0 && <span className="shrink-0 text-[11.5px] tabular-nums text-ink-3">{fmtBytes(e.sizeBytes)}</span>}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
 }
 
 function Unavailable({ message }: { message: string }) {
@@ -457,6 +732,8 @@ function OfficeViewer({ doc }: { doc: DocumentDto }) {
     )
   }
   if (doc.ext === 'docx') return <DocxViewer doc={doc} />
+  if (doc.ext === 'xls')
+    return <FileInfoViewer doc={doc} note={`老版 Excel 需要安装 LibreOffice 才能在这里预览；${hint || ''} 下载后用 Excel / Numbers 打开即可。`} />
   return (
     <Unavailable
       message={`老版 .${doc.ext}（二进制格式）暂不支持内嵌预览；${hint || ''} 请点击右上角「下载」或「用其它应用打开」后查看。安装 LibreOffice 后可获得高保真预览。`}

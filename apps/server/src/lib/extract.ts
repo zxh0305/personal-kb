@@ -4,10 +4,13 @@
  * - docx：mammoth → HTML → 去标签（复用 docs.ts 的编辑稿转换思路，但不落盘）
  * - pdf：pdfjs-dist 文本层（服务端运行，Node 24+ 原生可用）
  * - pptx：复用前端的解析思路在服务端用 JSZip 提取每页文字
- * 不支持的格式（doc / ppt 老二进制）返回 null，由调用方决定如何处理。
+ * - xlsx：第一个工作表起逐表读单元格，转成 Markdown 表格
+ * - 网页（html）：去掉标签和脚本，只留正文
+ * - 代码 / 配置等文本类（json、py、yaml…）和 csv：直读
+ * 读不出文字的格式（图片、压缩包、doc / ppt / xls 老二进制等）返回 null，由调用方决定如何处理。
  */
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { fileKindOf } from '@zhiji/shared'
 
 const MAX_CHARS = 60_000 // 单文档送入模型的上限（约 3~4 万汉字）
 
@@ -23,8 +26,15 @@ export async function extractDocText(absPath: string, ext: string): Promise<stri
         return truncate(await pdfToText(absPath))
       case 'pptx':
         return truncate(await pptxToText(absPath))
+      case 'xlsx':
+        return truncate(await xlsxToText(absPath))
+      case 'csv':
+        return truncate(await readFile(absPath, 'utf8'))
+      case 'html':
+      case 'htm':
+        return truncate(htmlToText(await readFile(absPath, 'utf8')))
       default:
-        return null
+        return fileKindOf(ext) === 'text' ? truncate(await readFile(absPath, 'utf8')) : null
     }
   } catch (e) {
     console.warn(`[extract] ${ext} 提取失败:`, (e as Error).message)
@@ -111,6 +121,55 @@ async function pptxToText(absPath: string): Promise<string> {
     )
     const body = paras.filter((p) => p.trim()).join('\n')
     if (body) parts.push(`【第 ${i + 1} 页】\n${body}`)
+  }
+  return parts.join('\n\n')
+}
+
+/**
+ * Excel → Markdown 表格：每个工作表一段，表头取第一行。
+ * 单元格取 sharedStrings 里的共享文本、行内富文本（inlineStr）或原始值（数字 / 公式结果）。
+ */
+async function xlsxToText(absPath: string): Promise<string> {
+  const JSZip = (await import('jszip')).default
+  const zip = await JSZip.loadAsync(await readFile(absPath))
+  const shared: string[] = []
+  const ss = zip.file('xl/sharedStrings.xml')
+  if (ss) {
+    const xml = await ss.async('string')
+    for (const m of xml.matchAll(/<si>([\s\S]*?)<\/si>/g)) shared.push([...m[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>|<t\/>/g)].map((t) => decodeXml(t[1] ?? '')).join(''))
+  }
+  const sheetFiles = Object.keys(zip.files)
+    .filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))
+    .sort((a, b) => Number(a.match(/(\d+)/)![1]) - Number(b.match(/(\d+)/)![1]))
+  const parts: string[] = []
+  for (const [i, name] of sheetFiles.entries()) {
+    const xml = await zip.file(name)!.async('string')
+    const grid: string[][] = []
+    for (const rm of xml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+      for (const cm of rm[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+        const attrs = cm[1] ?? ''
+        const colRef = attrs.match(/r="([A-Z]+)\d+"/)?.[1]
+        if (!colRef) continue
+        let col = 0
+        for (const ch of colRef) col = col * 26 + (ch.charCodeAt(0) - 64)
+        const type = attrs.match(/ t="(\w+)"/)?.[1]
+        const inner = cm[2] ?? ''
+        let val = ''
+        if (type === 's') val = shared[Number(inner.match(/<v>([\s\S]*?)<\/v>/)?.[1])] ?? ''
+        else if (type === 'inlineStr') val = [...inner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((t) => decodeXml(t[1])).join('')
+        else val = decodeXml(inner.match(/<v>([\s\S]*?)<\/v>/)?.[1] ?? '')
+        const rowIdx = Number(rm[0].match(/<row[^>]*\br="(\d+)"/)?.[1] ?? grid.length + 1) - 1
+        const line = (grid[rowIdx] ??= [])
+        line[col - 1] = val.replace(/\|/g, '\\|').replace(/\n/g, ' ')
+      }
+    }
+    if (!grid.length) continue
+    const width = Math.max(...grid.map((r) => r.length))
+    const cell = (v: string | undefined) => v ?? ''
+    const lines = grid.filter((r) => r.some((v) => v !== undefined && v !== '')).map((r) => `| ${Array.from({ length: width }, (_, k) => cell(r[k])).join(' | ')} |`)
+    if (!lines.length) continue
+    const table = `${lines[0]}\n| ${Array.from({ length: width }, () => '---').join(' | ')} |\n${lines.slice(1).join('\n')}`
+    parts.push(sheetFiles.length > 1 ? `【工作表 ${i + 1}】\n${table}` : table)
   }
   return parts.join('\n\n')
 }

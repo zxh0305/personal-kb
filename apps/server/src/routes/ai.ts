@@ -17,7 +17,7 @@ import { conflict, notFound, ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
 import { extractDocText } from '../lib/extract.ts'
 import { AiError, chatOnce, chatStream, extractJson, getAiSettings, saveAiSettings, type AiSettings, type ChatMsg } from '../lib/ai.ts'
-import { newId, type AiFolderDto, type AiSessionDto, type AiSessionSummary, type AiTurn } from '@zhiji/shared'
+import { isTextExtractable, newId, type AiFolderDto, type AiSessionDto, type AiSessionSummary, type AiTurn } from '@zhiji/shared'
 
 export interface DocRow {
   id: string
@@ -196,8 +196,8 @@ export function aiRoutes(db: Client, docsDir: string) {
         sizeBytes: Number(r.size_bytes),
         categoryPath: r.parent_name == null ? String(r.cat_name) : `${r.parent_name} / ${r.cat_name}`,
         categoryId: String(r.category_id),
-        /** 能否提取文本（老式 doc/ppt 不能） */
-        readable: !['doc', 'ppt'].includes(String(r.ext)),
+        /** 能否提取出文字给模型读（图片、压缩包、老式 doc/ppt/xls 不能） */
+        readable: isTextExtractable(String(r.ext)),
       })),
     })
   })

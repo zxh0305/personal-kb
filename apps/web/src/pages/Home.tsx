@@ -98,7 +98,7 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
             {[
               { tone: 'bg-brand-soft text-brand', icon: <CheckSquare size={20} />, title: '记录待办', desc: '快速添加今日任务', run: () => setQuickAdd(true) },
               { tone: 'bg-ok-soft text-ok', icon: <PenLine size={20} />, title: '写一条笔记', desc: '灵感、摘录、随手记', run: () => navigate('/notes?new=1') },
-              { tone: 'bg-plum-soft text-plum', icon: <UploadCloud size={20} />, title: '上传文档', desc: 'PDF / Word / PPT / Markdown', run: () => navigate('/library?upload=1') },
+              { tone: 'bg-plum-soft text-plum', icon: <UploadCloud size={20} />, title: '上传文档', desc: '任何类型，像存在本地一样', run: () => navigate('/library?upload=1') },
             ].map((q) => (
               <button
                 key={q.title}
