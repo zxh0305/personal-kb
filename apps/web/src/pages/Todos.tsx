@@ -23,7 +23,7 @@ const VIEWS = [
 type ViewKey = (typeof VIEWS)[number]['key']
 
 const EMPTY: Record<ViewKey, { title: string; hint: string }> = {
-  open: { title: '所有任务都完成了', hint: '在下面的输入框里写新的一条，回车即可保存。' },
+  open: { title: '所有任务都完成了', hint: '点右上角「＋」添加新任务。' },
   today: { title: '今天没有到期任务', hint: '「今天」包含今天到期的待办，以及已经逾期的待办。' },
   upcoming: { title: '近期没有安排', hint: '设置了截止时间的待办会按日期出现在这里。' },
   done: { title: '还没有完成的待办', hint: '勾选完成的任务会归档到这里。' },
@@ -411,9 +411,9 @@ export function TodosPage({ navigate, query }: { navigate: (to: string) => void;
             upcomingGroups.length === 0 ? (
               <div className="card"><EmptyState {...EMPTY.upcoming} icon={<CheckSquare size={20} />} /></div>
             ) : (
-              <div className="flex flex-col gap-4">
+              <div className="card scrollbar-thin flex flex-col gap-4 overflow-y-auto p-4" style={{ height: 'max(420px, calc(100vh - 250px))' }}>
                 {upcomingGroups.map((g) => (
-                  <section key={g.day} className="card overflow-hidden">
+                  <section key={g.day} className="overflow-hidden rounded-xl border border-line">
                     <div className="flex items-baseline gap-2.5 border-b border-line bg-sunken px-4 py-2.5">
                       <h2 className="text-[13.5px] font-semibold">{g.label}</h2>
                       <span className="text-[11.5px] text-ink-3">{g.items.length} 项</span>
@@ -542,7 +542,7 @@ function Panel({
   hideTitle?: boolean
 }) {
   return (
-    <section className="card overflow-hidden">
+    <section className="card flex flex-col overflow-hidden" style={{ height: 'max(420px, calc(100vh - 250px))' }}>
       {!hideTitle && (
         <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
           <span className={`h-2 w-2 rounded-full ${tone === 'blue' ? 'bg-brand' : 'bg-ok'}`} />
@@ -550,7 +550,7 @@ function Panel({
           <span className="rounded-full bg-chip px-2 py-px text-[11.5px] tabular-nums text-ink-2">{count}</span>
         </div>
       )}
-      <div className="px-2 py-2">
+      <div className={`scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 py-2 ${items.length === 0 ? 'flex items-center justify-center' : ''}`}>
         {items.length === 0 ? (
           <EmptyState title={empty.title} hint={empty.hint} icon={<CheckSquare size={20} />} />
         ) : (

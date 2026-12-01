@@ -8,6 +8,7 @@ import {
   CheckSquare,
   FileText,
   FileUp,
+  FolderPlus,
   Home,
   LayoutGrid,
   Moon,
@@ -323,15 +324,18 @@ export function NewMenu({
   onNewNote,
   onUpload,
   onNewDoc,
+  onNewCategory,
 }: {
   onNewTodo?: () => void
   onNewNote?: () => void
   onUpload?: () => void
   /** 新建空白 Markdown 文档（知识库页） */
   onNewDoc?: () => void
+  /** 新建分类 / 文件夹（知识库页） */
+  onNewCategory?: () => void
 }) {
   return (
-    <NewMenuInner onNewTodo={onNewTodo} onNewNote={onNewNote} onUpload={onUpload} onNewDoc={onNewDoc} />
+    <NewMenuInner onNewTodo={onNewTodo} onNewNote={onNewNote} onUpload={onUpload} onNewDoc={onNewDoc} onNewCategory={onNewCategory} />
   )
 }
 
@@ -340,11 +344,13 @@ function NewMenuInner({
   onNewNote,
   onUpload,
   onNewDoc,
+  onNewCategory,
 }: {
   onNewTodo?: () => void
   onNewNote?: () => void
   onUpload?: () => void
   onNewDoc?: () => void
+  onNewCategory?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -361,6 +367,7 @@ function NewMenuInner({
   const items = [
     onNewTodo && { icon: <CheckSquare size={15} />, label: '新建待办', hint: 'T', run: onNewTodo },
     onNewNote && { icon: <PenLine size={15} />, label: '写笔记', hint: 'N', run: onNewNote },
+    onNewCategory && { icon: <FolderPlus size={15} />, label: '新建分类', hint: '', run: onNewCategory },
     onNewDoc && { icon: <FileText size={15} />, label: '新建 Markdown 文档', hint: '', run: onNewDoc },
     onUpload && { icon: <FileUp size={15} />, label: '上传文档', hint: '', run: onUpload },
   ].filter(Boolean) as { icon: ReactNode; label: string; hint: string; run: () => void }[]

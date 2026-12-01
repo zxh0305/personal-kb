@@ -4,6 +4,7 @@ import { CheckSquare, PenLine, Plus, UploadCloud } from 'lucide-react'
 import type { NoteDto, OverviewDto, TodoDto, TodoListDto } from '@zhiji/shared'
 import { AppShell, NewMenu } from '@/components/AppShell'
 import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/States'
+import { FixedCard } from '@/components/FixedCard'
 import { TodoCheckbox } from '@/components/todo-ui'
 import { QuickAddTodoModal } from '@/components/QuickAddTodo'
 import { api } from '@/lib/api'
@@ -116,13 +117,13 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
             ))}
           </section>
 
-          {/* 需要关注的待办 */}
-          <section className="card overflow-hidden">
-            <div className="flex items-center justify-between px-5 pb-2 pt-5 sm:px-6">
-              <h2 className="card-title">
-                待办 <span className="ml-1 text-xs font-normal text-ink-3">{focus.length} 项</span>
-              </h2>
-              <div className="flex items-center gap-1">
+          {/* 需要关注的待办：固定高度，内容超出时框内滚动 */}
+          <FixedCard
+            title="待办"
+            count={focus.length}
+            height={220}
+            actions={
+              <>
                 <button
                   className="flex h-7 w-7 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-brand-soft hover:text-brand"
                   onClick={() => setQuickAdd(true)}
@@ -134,87 +135,87 @@ export function HomePage({ navigate }: { navigate: (to: string) => void }) {
                 <Link to="/todos" className="link-more">
                   全部 →
                 </Link>
-              </div>
-            </div>
-            <div className="px-3 pb-3 sm:px-4">
-              {focus.length === 0 ? (
-                <EmptyState
-                  title="没有待处理的待办"
-                  hint="在上面输入框里写一条，回车即可添加。试试「明天 18:00 复习 #学习」。"
-                  icon={<span className="text-[18px]">✓</span>}
-                />
-              ) : (
-                <ul className="flex flex-col divide-y divide-divider">
-                  {focus.map((t) => (
-                    <li key={t.id}>
-                      <HomeTodoRow todo={t} onToggle={() => toggle.mutate(t)} onOpen={() => navigate(`/todos?focus=${t.id}`)} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </section>
+              </>
+            }
+            empty={
+              <EmptyState
+                title="没有待处理的待办"
+                hint="点右上角「＋」添加一条。"
+                icon={<span className="text-[18px]">✓</span>}
+              />
+            }
+          >
+            {focus.length > 0 && (
+            <ul className="flex flex-col divide-y divide-divider">
+              {focus.map((t) => (
+                <li key={t.id}>
+                  <HomeTodoRow todo={t} onToggle={() => toggle.mutate(t)} onOpen={() => navigate(`/todos?focus=${t.id}`)} />
+                </li>
+              ))}
+            </ul>
+            )}
+          </FixedCard>
 
-          {/* 最近的笔记 / 文档 */}
-          <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
-            <section className="card">
-              <div className="flex items-center justify-between px-5 pb-2 pt-5 sm:px-6">
-                <h2 className="card-title">最近笔记</h2>
+          {/* 最近笔记 / 最近文档：等高并排，底边对齐 */}
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+            <FixedCard
+              title="最近笔记"
+              height={300}
+              actions={
                 <Link to="/notes" className="link-more">
-                  全部笔记 →
+                  全部 →
                 </Link>
-              </div>
-              <div className="px-3 pb-3 sm:px-4">
-                {data.recentNotes.length === 0 ? (
-                  <EmptyState title="还没有笔记" hint="按 N 或点右上角「新建」写第一条。" icon={<PenLine size={18} />} />
-                ) : (
-                  <ul className="flex flex-col divide-y divide-divider">
-                    {data.recentNotes.map((n) => (
-                      <li key={n.id}>
-                        <Link to={`/notes?note=${n.id}`} className="group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-raise">
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-[13.5px] font-medium transition-colors group-hover:text-brand">{n.title}</div>
-                            <div className="truncate text-xs text-ink-3">{n.folderName ?? n.category}</div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <span className="text-[11.5px] text-ink-3">{fmtTime(n.updatedAt)}</span>
-                          </div>
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </section>
+              }
+              empty={
+                <EmptyState title="还没有笔记" hint="按 N 或点右上角「＋」写第一条。" icon={<PenLine size={18} />} />
+              }
+            >
+              {data.recentNotes.length > 0 && (
+              <ul className="flex flex-col divide-y divide-divider">
+                {data.recentNotes.map((n) => (
+                  <li key={n.id}>
+                    <Link to={`/notes?note=${n.id}`} className="group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-raise">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13.5px] font-medium transition-colors group-hover:text-brand">{n.title}</div>
+                        <div className="truncate text-xs text-ink-3">{n.folderName ?? n.category}</div>
+                      </div>
+                      <span className="shrink-0 text-[11.5px] text-ink-3">{fmtTime(n.updatedAt)}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              )}
+            </FixedCard>
 
-            <section className="card">
-              <div className="flex items-center justify-between px-5 pb-2 pt-5 sm:px-6">
-                <h2 className="card-title">最近文档</h2>
+            <FixedCard
+              title="最近文档"
+              height={300}
+              actions={
                 <Link to="/library" className="link-more">
-                  全部文档 →
+                  全部 →
                 </Link>
-              </div>
-              <div className="px-3 pb-3 sm:px-4">
-                {data.recentDocs.length === 0 ? (
-                  <EmptyState title="还没有打开过文档" hint="上传 PDF / Word / PPT / Markdown，或直接新建 Markdown。" icon={<FileIcon ext="md" size={18} />} />
-                ) : (
-                  <ul className="flex flex-col divide-y divide-divider">
-                    {data.recentDocs.map((d) => (
-                      <li key={d.id}>
-                        <Link to={`/docs/${d.id}`} className="group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-raise">
-                          <FileIcon ext={d.ext} />
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-[13.5px] font-medium transition-colors group-hover:text-brand">{d.name}</div>
-                            <div className="truncate text-[11.5px] text-ink-3">{d.categoryPath}</div>
-                          </div>
-                          <span className="shrink-0 text-[11.5px] text-ink-3">{fmtTime(d.lastViewedAt)}</span>
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </section>
+              }
+              empty={
+                <EmptyState title="还没有打开过文档" hint="上传 PDF / Word / PPT / Markdown，或直接新建 Markdown。" icon={<FileIcon ext="md" size={18} />} />
+              }
+            >
+              {data.recentDocs.length > 0 && (
+              <ul className="flex flex-col divide-y divide-divider">
+                {data.recentDocs.map((d) => (
+                  <li key={d.id}>
+                    <Link to={`/docs/${d.id}`} className="group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-raise">
+                      <FileIcon ext={d.ext} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13.5px] font-medium transition-colors group-hover:text-brand">{d.name}</div>
+                        <div className="truncate text-[11.5px] text-ink-3">{d.categoryPath}</div>
+                      </div>
+                      <span className="shrink-0 text-[11.5px] text-ink-3">{fmtTime(d.lastViewedAt)}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              )}
+            </FixedCard>
           </div>
         </div>
       )}

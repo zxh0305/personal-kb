@@ -249,23 +249,21 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
           <button className="btn btn-ghost" onClick={() => setCatModal(true)}>
             ＋ 新建分类
           </button>
-          <button className="btn btn-primary" onClick={() => setUploadOpen(true)}>
-            <UploadCloud size={15} /> 上传文档
-          </button>
           <NewMenu
             onNewTodo={() => navigate('/todos')}
             onNewNote={() => navigate('/notes?new=1')}
             onUpload={() => setUploadOpen(true)}
             onNewDoc={() => setNewMdOpen(true)}
+            onNewCategory={() => setCatModal(true)}
           />
         </>
       }
     >
-      <div className="grid items-start gap-5 lg:grid-cols-[236px_1fr]">
-        {/* 分类树 */}
-        <aside className="flex flex-col gap-3.5 lg:sticky lg:top-[72px]">
-          <div className="card px-2 py-3">
-            <div className="flex items-center justify-between px-2.5 pb-1.5">
+      {/* 两栏同高（撑满视口剩余空间，最小 520px）：左栏分类树，右栏文档列表，底边对齐 */}
+      <div className="grid gap-5 lg:grid-cols-[236px_1fr]" style={{ height: 'max(520px, calc(100vh - 150px))' }}>
+        {/* 分类树：撑满高度；分类多时内部滚动，存储条贴底 */}
+        <aside className="card flex min-h-0 flex-col px-2 py-3">
+          <div className="flex shrink-0 items-center justify-between px-2.5 pb-1.5">
               <span className="text-[11.5px] tracking-[0.4px] text-ink-3">分类目录</span>
               <button
                 className="rounded p-0.5 text-ink-3 hover:bg-raise hover:text-brand"
@@ -276,6 +274,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
                 <Plus size={14} />
               </button>
             </div>
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
             <TreeItem
               active={!catId}
               icon={<LayoutGrid size={13} />}
@@ -395,32 +394,33 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
             <TreeItem icon={<Trash2 size={13} />} label="回收站" onClick={() => navigate('/trash')} />
           </div>
 
-          <div className="card p-3.5">
-            {storage.data ? (
-              <>
-                <div className="mb-2 flex items-center justify-between text-[11.5px] text-ink-2">
-                  <span>存储空间</span>
-                  <span className="tabular-nums">
-                    {fmtBytes(storage.data.usedBytes)} / {fmtBytes(storage.data.quotaBytes)}
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-raise">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#4b8bff] to-[#6f63f5] transition-[width] duration-500"
-                    style={{ width: `${Math.min(100, (storage.data.usedBytes / storage.data.quotaBytes) * 100).toFixed(1)}%` }}
-                  />
-                </div>
-                <div className="mt-2 text-[11px] leading-relaxed text-ink-3">当前为本地存储，可在偏好设置中调整配额。</div>
-              </>
-            ) : (
-              <div className="h-12 animate-pulse rounded-lg bg-raise" />
-            )}
+          <div className="shrink-0 border-t border-line px-2.5 pt-3">
+
+  {storage.data ? (
+    <>
+      <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-2">
+        <span>存储空间</span>
+        <span className="tabular-nums">
+          {fmtBytes(storage.data.usedBytes)} / {fmtBytes(storage.data.quotaBytes)}
+        </span>
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-raise">
+        <div
+          className="h-full rounded-full bg-gradient-to-r from-[#4b8bff] to-[#6f63f5] transition-[width] duration-500"
+          style={{ width: `${Math.min(100, (storage.data.usedBytes / storage.data.quotaBytes) * 100).toFixed(1)}%` }}
+        />
+      </div>
+      <div className="mt-2 text-[11px] leading-relaxed text-ink-3">当前为本地存储，可在偏好设置中调整配额。</div>
+    </>
+  ) : (
+    <div className="h-12 animate-pulse rounded-lg bg-raise" />
+  )}
           </div>
         </aside>
 
-        {/* 文档区 */}
-        <section className="min-w-0">
-          <div className="mb-3.5 flex flex-wrap items-center gap-2">
+        {/* 文档区：与左栏同高；搜索/筛选 + 标题在卡片头部，列表在框内滚动 */}
+        <section className="card flex min-h-0 min-w-0 flex-col overflow-hidden">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-3">
             <SearchBox value={q} onChange={setQ} placeholder="在此分类中搜索文档…" className="w-[220px]" />
             {selected.size > 0 && (
               <div className="flex items-center gap-2 rounded-[10px] border border-brand/40 bg-brand-soft px-3 py-1.5 text-[12.5px]">
@@ -492,11 +492,8 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
             </div>
           </div>
 
-          <div className="card overflow-hidden">
-            <div className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-4">
-              <div className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-brand-soft text-brand">
-                <LayoutGrid size={16} />
-              </div>
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line px-5 py-3">
               <div className="min-w-0">
                 <div className="text-[14.5px] font-semibold">{pageTitle}</div>
                 <div className="text-[12px] text-ink-3">
@@ -516,6 +513,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
               </div>
             </div>
 
+            <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
             {docs.isLoading && <LoadingBlock rows={5} />}
             {docs.error && <ErrorBlock message={(docs.error as Error).message} onRetry={() => docs.refetch()} />}
 
@@ -659,6 +657,7 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
               </div>
             )}
           </div>
+            </div>
         </section>
       </div>
 

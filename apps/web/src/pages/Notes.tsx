@@ -159,15 +159,17 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
         <NewMenu onNewTodo={() => navigate('/todos')} onNewNote={openNew} onUpload={() => navigate('/library?upload=1')} />
       }
     >
-      <div className="grid items-start gap-4 lg:grid-cols-[210px_1fr]">
-        {/* 文件夹面板 */}
-        <aside className="card px-2 py-3 lg:sticky lg:top-[72px]">
-          <div className="mb-1 flex items-center justify-between px-2.5">
+      {/* 两栏同高（撑满视口剩余空间，最小 520px），文件夹栏与笔记区底边对齐 */}
+      <div className="grid gap-4 lg:grid-cols-[210px_1fr]" style={{ height: 'max(520px, calc(100vh - 150px))' }}>
+        {/* 文件夹面板：撑满高度，文件夹多时内部滚动 */}
+        <aside className="card flex min-h-0 flex-col px-2 py-3">
+          <div className="mb-1 flex shrink-0 items-center justify-between px-2.5">
             <span className="text-[11.5px] tracking-[0.4px] text-ink-3">文件夹</span>
             <button className="rounded p-0.5 text-ink-3 hover:bg-raise hover:text-brand" onClick={() => setFolderModal(true)} aria-label="新建文件夹">
               <Plus size={14} />
             </button>
           </div>
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
           <FolderItem
             active={!folderId}
             icon={<PenLine size={13} />}
@@ -209,6 +211,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
           ))}
 
           <div className="my-2 h-px bg-line" />
+          </div>
           <button
             className="mt-1 flex w-full items-center gap-2 rounded-[9px] px-2.5 py-2 text-[13px] text-ink-3 transition-colors hover:bg-raise hover:text-brand"
             onClick={() => setFolderModal(true)}
@@ -217,9 +220,9 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
           </button>
         </aside>
 
-        {/* 笔记区 */}
-        <section className="min-w-0">
-          <div className="mb-3.5 flex flex-wrap items-center gap-2.5">
+        {/* 笔记区：与文件夹栏同高；标题行固定，内容在框内滚动 */}
+        <section className="card flex min-h-0 min-w-0 flex-col overflow-hidden">
+          <div className="flex shrink-0 flex-wrap items-center gap-2.5 px-5 pb-3 pt-5">
             <div className="flex items-baseline gap-2">
               <h2 className="text-[15px] font-semibold">{folderName}</h2>
               <span className="text-[12px] text-ink-3">{notes.data?.total ?? 0} 条</span>
@@ -286,11 +289,12 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
           </div>
           )}
 
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-1">
           {notes.error && <ErrorBlock message={(notes.error as Error).message} onRetry={() => notes.refetch()} />}
           {notes.isLoading && <SkeletonCards count={6} />}
 
           {notes.data && notes.data.items.length === 0 && (
-            <div className="card">
+            <div className="flex h-full items-center justify-center">
               <EmptyState
                 title={debouncedQ ? `没有找到与「${debouncedQ}」相关的笔记` : '这里还没有笔记'}
                 hint={debouncedQ ? '换个关键词试试，或者新建一条笔记。' : '笔记支持 Markdown。按 N 键可以随时新建。'}
@@ -334,6 +338,7 @@ export function NotesPage({ navigate, query }: { navigate: (to: string) => void;
               </button>
             </div>
           )}
+          </div>
         </section>
       </div>
 
