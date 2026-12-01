@@ -4,6 +4,7 @@ import { CheckSquare, CornerDownLeft, FileText, PenLine, Plus, Search, X } from 
 import { api } from '@/lib/api'
 import { parseQuickAdd } from '@zhiji/shared'
 import type { SearchResults } from '@zhiji/shared'
+import { FileIcon } from './FileIcon'
 import { useToast } from './Toast'
 import { useInvalidate } from '@/lib/queries'
 
@@ -12,6 +13,23 @@ import { useInvalidate } from '@/lib/queries'
  * - 打开时聚焦，↑↓ 选择，Enter 跳转，Esc 关闭
  * - 输入 150ms 防抖后请求 /api/search，三类结果分组展示
  */
+/** 把标题里命中的那段强调出来：一眼看出为什么被搜到。普通行用品牌色，已选中的行本来就是品牌色，改用加粗 */
+function highlight(text: string, q: string, active: boolean) {
+  const i = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1
+  if (i < 0) return text
+  return (
+    <>
+      {text.slice(0, i)}
+      <span className={active ? 'font-semibold' : 'font-medium text-brand'}>{text.slice(i, i + q.length)}</span>
+      {text.slice(i + q.length)}
+    </>
+  )
+}
+
+function Kbd({ children }: { children: React.ReactNode }) {
+  return <kbd className="rounded border border-line bg-sunken px-1.5 py-px font-sans text-[10.5px] leading-4 text-ink-2">{children}</kbd>
+}
+
 export function GlobalSearch({ openSignal }: { openSignal?: number } = {}) {
   const toast = useToast()
   const invalidate = useInvalidate()
@@ -135,19 +153,22 @@ export function GlobalSearch({ openSignal }: { openSignal?: number } = {}) {
 
   const flat = useMemo(() => {
     const q = debounced.toLowerCase()
-    const matchedActions = q
-      ? actions.filter((a) => a.title.toLowerCase().includes(q))
-      : actions
-    const results = data
-      ? [
-          ...data.todos.map((t) => ({ kind: 'todo' as const, id: t.id, title: t.title, meta: t.listName, href: `/todos?focus=${t.id}` })),
-          ...data.notes.map((n) => ({ kind: 'note' as const, id: n.id, title: n.title, meta: `${n.category}${n.folderName ? ' · ' + n.folderName : ''}`, href: `/notes?note=${n.id}` })),
-          // 内容命中的文档显示命中片段（md / txt 全文搜索），其余显示分类
-          ...data.documents.map((d) => ({ kind: 'doc' as const, id: d.id, title: d.name, meta: d.snippet ?? d.categoryPath, href: `/docs/${d.id}` })),
-        ]
-      : []
+    // 操作只在输入了关键词且匹配时才出现；没输入时什么都不弹
+    const matchedActions = q ? actions.filter((a) => a.title.toLowerCase().includes(q)) : []
+    // 快速捕获（t … / n …）时不搜索：这时 data 可能还是上一个关键词的，不能拿出来充数
+    const results =
+      capture || !data
+        ? []
+        : [
+            ...data.todos.map((t) => ({ kind: 'todo' as const, id: t.id, title: t.title, meta: t.listName, href: `/todos?focus=${t.id}` })),
+            ...data.notes.map((n) => ({ kind: 'note' as const, id: n.id, title: n.title, meta: `${n.category}${n.folderName ? ' · ' + n.folderName : ''}`, href: `/notes?note=${n.id}` })),
+            // 内容命中的文档显示命中片段（md / txt 全文搜索），其余显示分类
+            ...data.documents.map((d) => ({ kind: 'doc' as const, id: d.id, title: d.name, meta: d.snippet ?? d.categoryPath, ext: d.ext, href: `/docs/${d.id}` })),
+          ]
     return [...matchedActions.map((a) => ({ ...a, href: '' })), ...results]
-  }, [data, actions, debounced])
+  }, [data, actions, debounced, capture])
+  /** 输入停下来、结果也回来了：这之后才能下「没有找到」的结论 */
+  const settled = !!debounced && debounced === q.trim() && !capture
 
   useEffect(() => setCursor(0), [debounced])
 
@@ -214,43 +235,66 @@ export function GlobalSearch({ openSignal }: { openSignal?: number } = {}) {
         )}
       </div>
 
-      {/* 结果列表：从搜索框左缘向右展开的浮层（侧栏太窄放不下结果），不加全屏遮罩，页面保持可见可操作 */}
-      {open && (
+      {/* 结果框：只在输入了内容后出现（只是点进去不弹），从搜索框左缘向右展开；不加全屏遮罩，页面保持可见可操作 */}
+      {open && q.trim() !== '' && (
         <div
           role="listbox"
           aria-label="搜索结果"
-          className="rise-in absolute left-0 top-[calc(100%+6px)] z-[110] w-[480px] max-w-[calc(100vw-60px)] overflow-hidden rounded-xl border border-edge bg-card shadow-[0_18px_50px_rgb(20_30_50/0.22)]"
+          className="rise-in absolute left-0 top-[calc(100%+6px)] z-[110] w-[460px] max-w-[calc(100vw-60px)] overflow-hidden rounded-2xl border border-edge bg-card shadow-[0_24px_64px_-16px_rgb(20_30_50/0.35),0_2px_8px_rgb(20_30_50/0.08)]"
         >
-          <div className="max-h-[56vh] overflow-y-auto scrollbar-thin p-2">
-            {capture && (
+          {/* 快速捕获：t 内容 / n 标题 直接新建 */}
+          {capture && (
+            <div className="p-2 pb-0">
               <button
                 onClick={() => void runCapture()}
-                className="mb-1 flex w-full items-center gap-2.5 rounded-lg bg-brand-soft px-3 py-2 text-left text-[13px] text-brand"
+                className="flex w-full items-center gap-2.5 rounded-xl bg-brand-soft px-3 py-2.5 text-left text-[13px] text-brand transition-colors hover:bg-brand/15"
               >
-                {capture.kind === 'todo' ? <Plus size={13} /> : <PenLine size={13} />}
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-card text-brand">
+                  {capture.kind === 'todo' ? <Plus size={13} /> : <PenLine size={13} />}
+                </span>
                 <span className="min-w-0 flex-1 truncate">{capture.hint}</span>
-                <kbd className="rounded border border-brand/30 px-1.5 py-0.5 text-[10.5px]">Enter</kbd>
+                <kbd className="rounded border border-brand/30 bg-card/60 px-1.5 py-0.5 text-[10.5px]">Enter</kbd>
               </button>
-            )}
-            {!debounced && !capture && (
-              <div className="px-3 pb-1 pt-3 text-center text-[12px] text-ink-3">
-                搜索待办、笔记、文档名和 Markdown 正文
+            </div>
+          )}
+
+          <div className="scrollbar-thin max-h-[56vh] overflow-y-auto p-2">
+            {/* 关键词还在防抖 / 结果还没回来：骨架 */}
+            {!settled && !capture && (
+              <div className="space-y-1">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="flex items-center gap-3 px-2 py-2" style={{ opacity: 1 - i * 0.25 }}>
+                    <span className="h-8 w-8 animate-pulse rounded-lg bg-raise" />
+                    <span className="flex-1 space-y-1.5">
+                      <span className="block h-3 animate-pulse rounded bg-raise" style={{ width: `${58 - i * 14}%` }} />
+                      <span className="block h-2.5 animate-pulse rounded bg-raise" style={{ width: `${30 - i * 6}%` }} />
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
-            {debounced && isFetching && !data && <div className="px-3 py-6 text-center text-[12.5px] text-ink-3">搜索中…</div>}
-            {debounced && data && flat.length === 0 && (
-              <div className="px-3 py-8 text-center text-[12.5px] text-ink-3">
-                没有找到与「{debounced}」相关的内容
+
+            {/* 确实没有：给个体面的空态 */}
+            {settled && flat.length === 0 && (
+              <div className="flex flex-col items-center px-6 py-9 text-center">
+                <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-raise text-ink-3">
+                  <Search size={16} />
+                </span>
+                <p className="text-[13px] text-ink">没有找到与「{debounced}」相关的内容</p>
+                <p className="mt-1 text-[11.5px] text-ink-3">可以试试待办、笔记、文档名，或 Markdown 正文里的词</p>
               </div>
             )}
+
             {grouped.map((g) => (
-              <div key={g.kind} className="mb-1">
-                <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[11px] text-ink-3">
+              <div key={g.kind} className="mb-1 last:mb-0">
+                <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[11px] font-medium tracking-[0.3px] text-ink-3">
                   {g.icon}
                   {g.label}
+                  <span className="ml-auto pl-2 tabular-nums">{g.rows.length}</span>
                 </div>
                 {g.rows.map((row) => {
                   const idx = flat.indexOf(row)
+                  const active = idx === cursor
                   return (
                     <button
                       key={`${row.kind}-${'id' in row ? row.id : row.title}`}
@@ -263,24 +307,41 @@ export function GlobalSearch({ openSignal }: { openSignal?: number } = {}) {
                           go(row.href)
                         }
                       }}
-                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                        idx === cursor ? 'bg-brand-soft' : 'hover:bg-raise'
-                      }`}
+                      className={`flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors ${active ? 'bg-brand-soft' : 'hover:bg-raise'}`}
                     >
-                      <span className={`min-w-0 flex-1 truncate text-[13px] ${idx === cursor ? 'text-brand' : 'text-ink'}`}>
-                        {row.title}
+                      {row.kind === 'doc' && 'ext' in row ? (
+                        <FileIcon ext={row.ext ?? ''} size={30} />
+                      ) : (
+                        <span
+                          className={`flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] transition-colors ${
+                            row.kind === 'todo' ? 'bg-brand-soft text-brand' : row.kind === 'note' ? 'bg-plum-soft text-plum' : 'bg-raise text-ink-2'
+                          } ${active && row.kind === 'action' ? 'bg-card text-brand' : ''}`}
+                        >
+                          {row.kind === 'todo' ? <CheckSquare size={14} /> : row.kind === 'note' ? <PenLine size={14} /> : 'icon' in row ? row.icon : null}
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className={`block truncate text-[13px] ${active ? 'font-medium text-brand' : 'text-ink'}`}>{highlight(row.title, debounced, active)}</span>
+                        {'meta' in row && row.meta ? (
+                          <span className={`mt-0.5 block truncate text-[11.5px] ${active ? 'text-brand/80' : 'text-ink-3'}`}>{row.meta}</span>
+                        ) : null}
                       </span>
-                      {'meta' in row && row.meta ? <span className="shrink-0 text-[11px] text-ink-3">{row.meta}</span> : null}
-                      {idx === cursor && <CornerDownLeft size={12} className="shrink-0 text-brand" />}
+                      {active && <CornerDownLeft size={12} className="shrink-0 text-brand" />}
                     </button>
                   )
                 })}
               </div>
             ))}
           </div>
-          {flat.length > 0 && (
-            <div className="border-t border-line px-4 py-2 text-right text-[11px] text-ink-3">{flat.length} 条结果</div>
-          )}
+
+          <div className="flex items-center justify-between gap-3 border-t border-line px-3.5 py-2 text-[11px] text-ink-3">
+            <span className="tabular-nums">{flat.length ? `${flat.length} 条结果` : '搜索结果'}</span>
+            <span className="flex items-center gap-2">
+              <span className="flex items-center gap-1"><Kbd>↑</Kbd><Kbd>↓</Kbd>选择</span>
+              <span className="flex items-center gap-1"><Kbd>↵</Kbd>打开</span>
+              <span className="flex items-center gap-1"><Kbd>esc</Kbd>关闭</span>
+            </span>
+          </div>
         </div>
       )}
     </div>
