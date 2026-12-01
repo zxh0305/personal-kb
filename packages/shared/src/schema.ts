@@ -351,9 +351,39 @@ export type AiStreamEvent =
   | { type: 'delta'; text: string }
   | { type: 'reasoning'; text: string }
   | { type: 'usage'; promptTokens: number; completionTokens: number }
-  | { type: 'done' }
+  | { type: 'done'; sessionId?: string }
   | { type: 'aborted' }
   | { type: 'error'; message: string }
+
+/** 一轮对话 */
+export interface AiTurn {
+  role: 'user' | 'assistant'
+  content: string
+  /** 助手回答引用的来源 */
+  refs?: AiRef[]
+}
+
+/** 一段对话（会话）：同一参考范围下的连续问答，自动保存 */
+export interface AiSessionDto {
+  id: string
+  title: string
+  /** 参考范围：分类 id；null = 全部 */
+  categoryId: string | null
+  /** 用户勾选的文档 id（显式指定时） */
+  docIds: string[] | null
+  turns: AiTurn[]
+  createdAt: Millis
+  updatedAt: Millis
+}
+
+export interface AiSessionSummary {
+  id: string
+  title: string
+  categoryId: string | null
+  docIds: string[] | null
+  turnCount: number
+  updatedAt: Millis
+}
 
 export type AiAnalysisKind = 'summary' | 'keypoints' | 'outline' | 'terms' | 'action'
 
@@ -363,6 +393,8 @@ export interface AiDocOption {
   ext: DocExt
   sizeBytes: number
   categoryPath: string
+  /** 所属分类 id（范围选择时按 id 过滤，不是按名字） */
+  categoryId: string
   readable: boolean
 }
 

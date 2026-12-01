@@ -248,3 +248,46 @@ test('AI：上游 429/余额不足等错误转成中文提示', async () => {
   assert.equal(r.status, 429)
   assert.match(r.json!.error!.message, /请求过于频繁/)
 })
+
+test('AI：对话自动保存、同范围续写、按分组回读、改名与删除', async () => {
+  const cats = (await (await app.fetch(new Request('http://127.0.0.1/api/library/categories', { headers: { origin: ORIGIN } }))).json()) as { data: { id: string; name: string }[] }
+  const catA = cats.data[0].id
+  const ask = async (body: Record<string, unknown>) => {
+    const res = await app.fetch(new Request('http://127.0.0.1/api/ai/ask', { method: 'POST', headers: { 'content-type': 'application/json', origin: ORIGIN }, body: JSON.stringify(body) }))
+    const events = await readSse(res)
+    return events
+  }
+  // 首问：新建会话，归到「全部文档」分组（categoryId=null）
+  scripted = { content: ['这是回答一[1]。'] }
+  const e1 = await ask({ question: '第一个问题' })
+  const sid = (e1.find((e) => e.type === 'done') as { sessionId?: string }).sessionId
+  assert.ok(sid, 'done 事件应带 sessionId')
+
+  // 续写：同 sessionId 第二问
+  scripted = { content: ['回答二。'] }
+  await ask({ question: '第二个问题', sessionId: sid })
+  const sess = (await call('GET', `/api/ai/sessions/${sid}`)).json!.data as { title: string; turns: { role: string; content: string }[]; categoryId: string | null }
+  assert.equal(sess.title, '第一个问题')
+  assert.equal(sess.turns.length, 4, '两问两答')
+  assert.equal(sess.categoryId, null)
+
+  // 另一个分组（分类 A）下新建会话
+  scripted = { content: ['分类范围的回答。'] }
+  const e3 = await ask({ question: '分类下的问题', categoryId: catA })
+  const sidA = (e3.find((e) => e.type === 'done') as { sessionId?: string }).sessionId
+  assert.ok(sidA && sidA !== sid)
+
+  // 按分组回读：「全部」分组包含第一个会话且不含分类 A 的；分类 A 分组只有 sidA
+  const all = (await call('GET', '/api/ai/sessions?categoryId=all')).json!.data as { items: { id: string }[] }
+  assert.ok(all.items.some((i) => i.id === sid), '全部分组应包含 sid')
+  assert.ok(!all.items.some((i) => i.id === sidA), '全部分组不应包含分类 A 的会话')
+  const inA = (await call('GET', `/api/ai/sessions?categoryId=${catA}`)).json!.data as { items: { id: string }[] }
+  assert.deepEqual(inA.items.map((i) => i.id), [sidA])
+
+  // 改名 / 删除
+  assert.equal((await call('PATCH', `/api/ai/sessions/${sid}`, { title: '改名后' })).status, 200)
+  assert.equal(((await call('GET', `/api/ai/sessions/${sid}`)).json!.data as { title: string }).title, '改名后')
+  assert.equal((await call('DELETE', `/api/ai/sessions/${sidA}`)).status, 200)
+  assert.equal((await call('GET', `/api/ai/sessions/${sidA}`)).status, 404)
+  await call('DELETE', `/api/ai/sessions/${sid}`)
+})

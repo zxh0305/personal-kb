@@ -9,20 +9,23 @@ import {
   KeyRound,
   Loader2,
   MessageSquare,
+  Plus,
   Sparkles,
   Square,
   Settings2,
+  Trash2,
   X,
 } from 'lucide-react'
-import type { AiDocOption, AiRef, AiSettingsDto, AiStreamEvent } from '@zhiji/shared'
+import type { AiDocOption, AiRef, AiSessionDto, AiSessionSummary, AiSettingsDto, AiStreamEvent } from '@zhiji/shared'
 import { AppShell } from '@/components/AppShell'
 import { useToast } from '@/components/Toast'
 import { api, streamSse } from '@/lib/api'
 import { renderMarkdown } from '@/lib/markdown'
 import { prepareMarkdown } from '@/lib/md-prepare'
-import { fmtBytes } from '@/lib/format'
+import { fmtBytes, fmtTime } from '@/lib/format'
 import { FileIcon } from '@/components/FileIcon'
 import { Link } from '@/lib/router'
+import { useInvalidate } from '@/lib/queries'
 
 interface Turn {
   role: 'user' | 'assistant'
@@ -31,6 +34,8 @@ interface Turn {
   reasoning?: string
   error?: string
 }
+
+const HISTORY_KEY = (cat: string | undefined) => ['ai-sessions', cat ?? ''] as const
 
 const SUGGESTIONS = [
   '帮我总结知识库里所有文档的核心主题',
@@ -45,11 +50,21 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
   const docs = useQuery({ queryKey: ['ai-docs'], queryFn: () => api.get<{ items: AiDocOption[] }>('/ai/documents') })
 
   const [turns, setTurns] = useState<Turn[]>([])
+  /** 当前会话：首次提问后由服务端返回 id；之后同范围追问都写进这个会话 */
+  const [sessionId, setSessionId] = useState<string | null>(null)
+  const [sessionTitle, setSessionTitle] = useState<string | null>(null)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const invalidate = useInvalidate()
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [reasoning, setReasoning] = useState('')
   const [scope, setScope] = useState<{ categoryId?: string; docIds?: string[] }>({})
   const [scopeOpen, setScopeOpen] = useState(false)
+  /** 历史对话：按当前参考范围过滤（与本次问答的范围一致，"根据分组保存回读"） */
+  const sessions = useQuery({
+    queryKey: HISTORY_KEY(scope.categoryId),
+    queryFn: () => api.get<{ items: AiSessionSummary[] }>(`/ai/sessions${scope.categoryId ? `?categoryId=${encodeURIComponent(scope.categoryId)}` : '?categoryId=all'}`),
+  })
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [usage, setUsage] = useState<{ promptTokens: number; completionTokens: number } | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -79,6 +94,7 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
           question: q,
           categoryId: scope.categoryId,
           docIds: scope.docIds?.length ? scope.docIds : undefined,
+          sessionId: sessionId ?? undefined,
           history: history.filter((h) => !h.error).slice(-6).map((h) => ({ role: h.role, content: h.content })),
         },
         (ev) => {
@@ -95,6 +111,10 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
             setUsage({ promptTokens: ev.promptTokens, completionTokens: ev.completionTokens })
           } else if (ev.type === 'error') {
             throw new Error(ev.message)
+          } else if (ev.type === 'done' && ev.sessionId) {
+            setSessionId(ev.sessionId)
+            setSessionTitle((t) => t ?? q.slice(0, 30))
+            void sessions.refetch()
           }
         },
         abortRef.current.signal,
@@ -116,17 +136,79 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
 
   const stop = () => abortRef.current?.abort()
 
+  const scopeScopePicker = scopeOpen ? (
+    <>
+      <div className="fixed inset-0 z-10" onClick={() => setScopeOpen(false)} />
+      <ScopePicker
+        docs={docs.data?.items ?? []}
+        value={scope}
+        onChange={(v) => {
+          setScope(v)
+          setScopeOpen(false)
+          setTurns([])
+          setSessionId(null)
+          setSessionTitle(null)
+        }}
+      />
+    </>
+  ) : null
+
   const overview = useMutation({
     mutationFn: () => api.post<{ answer: string; docCount: number }>('/ai/overview', { categoryId: scope.categoryId }),
-    onSuccess: (r) => setTurns((t) => [...t, { role: 'user', content: '生成知识库总览' }, { role: 'assistant', content: r.answer }]),
+    onSuccess: async (r) => {
+      setTurns((t) => [...t, { role: 'user', content: '生成知识库总览' }, { role: 'assistant', content: r.answer }])
+      // 总览也落库：沿用当前会话，没有则新建
+      try {
+        const saved = await api.post<{ sessionId: string }>('/ai/sessions/append', {
+          sessionId: sessionId ?? undefined,
+          question: '生成知识库总览',
+          answer: r.answer,
+          categoryId: scope.categoryId,
+        })
+        setSessionId(saved.sessionId)
+        setSessionTitle((t) => t ?? '知识库总览')
+        void sessions.refetch()
+      } catch {}
+    },
     onError: (e: Error) => toast.error(e.message),
   })
+
+  /** 回读历史对话 */
+  const openSession = async (id: string) => {
+    if (streaming) stop()
+    try {
+      const d = await api.get<AiSessionDto>(`/ai/sessions/${id}`)
+      setTurns(d.turns.map((t) => ({ ...t })))
+      setSessionId(d.id)
+      setSessionTitle(d.title)
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+  const newSession = () => {
+    if (streaming) stop()
+    setTurns([])
+    setSessionId(null)
+    setSessionTitle(null)
+  }
+  const deleteSession = async (id: string) => {
+    await api.del(`/ai/sessions/${id}`).catch(() => {})
+    if (id === sessionId) newSession()
+    void sessions.refetch()
+  }
+  const renameSession = async (title: string) => {
+    if (!sessionId || !title.trim()) return
+    await api.patch(`/ai/sessions/${sessionId}`, { title: title.trim() }).catch(() => {})
+    setSessionTitle(title.trim())
+    setEditingTitle(false)
+    void sessions.refetch()
+  }
 
   const configured = settings.data?.hasKey ?? false
   const scopeLabel = scope.docIds?.length
     ? `已选 ${scope.docIds.length} 篇`
     : scope.categoryId
-      ? '指定分类'
+      ? docs.data?.items.find((d) => d.categoryId === scope.categoryId)?.categoryPath.split(' / ')[0] ?? '指定分类'
       : '全部文档'
 
   return (
@@ -158,118 +240,166 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
         </div>
       )}
 
-      {/* 范围选择条 */}
-      <div className="mb-4 flex flex-wrap items-center gap-2 text-[12.5px]">
-        <span className="text-ink-3">参考范围</span>
-        <div className="relative">
-          <button
-            className="flex items-center gap-1 rounded-lg border border-line bg-card px-2.5 py-1 text-ink-2 hover:border-brand hover:text-brand"
-            onClick={() => setScopeOpen((v) => !v)}
-          >
-            <BookOpen size={12} /> {scopeLabel} <ChevronDown size={12} />
-          </button>
-          {scopeOpen && (
-            <>
-              <div className="fixed inset-0 z-10" onClick={() => setScopeOpen(false)} />
-              <ScopePicker
-                docs={docs.data?.items ?? []}
-                value={scope}
-                onChange={(v) => {
-                  setScope(v)
-                  setScopeOpen(false)
+      {/* 两栏同高：左 = 当前范围的对话历史（按分组保存），右 = 对话 */}
+      <div className="grid gap-4 lg:grid-cols-[220px_1fr]" style={{ height: 'max(560px, calc(100vh - 150px))' }}>
+        {/* 历史对话 */}
+        <aside className="card flex min-h-0 flex-col p-2">
+          <div className="flex shrink-0 items-center justify-between px-2 pb-2 pt-1">
+            <span className="text-[11.5px] tracking-[0.4px] text-ink-3">对话记录</span>
+            <button className="rounded p-0.5 text-ink-3 hover:bg-raise hover:text-brand" onClick={newSession} aria-label="新对话" title="新对话">
+              <Plus size={14} />
+            </button>
+          </div>
+          {/* 参考范围：决定对话归到哪个分组 */}
+          <div className="relative shrink-0 px-1 pb-2">
+            <button
+              className="flex w-full items-center justify-between gap-1 rounded-lg border border-line bg-card px-2.5 py-1.5 text-left text-[12px] text-ink-2 hover:border-brand hover:text-brand"
+              onClick={() => setScopeOpen((v) => !v)}
+            >
+              <span className="flex min-w-0 items-center gap-1"><BookOpen size={12} className="shrink-0" /><span className="truncate">{scopeLabel}</span></span>
+              <ChevronDown size={12} className="shrink-0" />
+            </button>
+            {scopeScopePicker}
+          </div>
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
+            {sessions.isLoading && <p className="px-2 py-3 text-[12px] text-ink-3">加载中…</p>}
+            {sessions.data && sessions.data.items.length === 0 && (
+              <p className="px-2 py-3 text-[12px] leading-relaxed text-ink-3">这个范围下还没有对话。提问后会自动保存在这里。</p>
+            )}
+            {(sessions.data?.items ?? []).map((it) => (
+              <div
+                key={it.id}
+                className={`group flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-[12.5px] transition-colors ${it.id === sessionId ? 'bg-brand-soft font-medium text-brand' : 'text-ink-2 hover:bg-raise'}`}
+                onClick={() => void openSession(it.id)}
+              >
+                <span className="min-w-0 flex-1 truncate">{it.title}</span>
+                <button
+                  className="shrink-0 rounded p-0.5 text-ink-3 opacity-0 hover:bg-danger-soft hover:text-danger group-hover:opacity-100"
+                  aria-label={`删除对话 ${it.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void deleteSession(it.id)
+                  }}
+                >
+                  <Trash2 size={11} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="shrink-0 border-t border-line px-2 pt-2 text-[11px] text-ink-3">{docs.data ? `${readableCount} 篇可读取` : ''}</div>
+        </aside>
+
+        {/* 对话卡片 */}
+        <div className="card flex min-h-0 flex-col overflow-hidden">
+          {/* 会话标题栏 */}
+          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-5">
+            {editingTitle ? (
+              <input
+                autoFocus
+                className="min-w-0 flex-1 rounded-md border border-line bg-transparent px-2 py-1 text-[13px] outline-none focus:border-brand"
+                defaultValue={sessionTitle ?? ''}
+                maxLength={80}
+                onBlur={(e) => void renameSession(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  if (e.key === 'Escape') setEditingTitle(false)
                 }}
               />
-            </>
-          )}
-        </div>
-        <span className="text-ink-3">
-          {docs.data ? `${readableCount} 篇可读取` : '加载中…'}
-          {scope.docIds?.length || scope.categoryId ? '' : ' · 自动按相关度选取最多 6 篇'}
-        </span>
-      </div>
-
-      <div className="card flex min-h-[560px] flex-col overflow-hidden">
-        {/* 对话区 */}
-        <div className="flex-1 space-y-5 px-6 py-6">
-          {turns.length === 0 && (
-            <div className="flex flex-col items-center justify-center py-14 text-center">
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft text-brand">
-                <Sparkles size={22} />
-              </div>
-              <h2 className="text-[15px] font-semibold">问点什么，答案只来自你的文档</h2>
-              <p className="mt-1.5 max-w-[420px] text-[12.5px] leading-relaxed text-ink-3">
-                每次提问会先在你的知识库里检索相关文档，再让模型基于文档内容作答，并标注每条结论的来源编号。
-              </p>
-              <div className="mt-6 grid gap-2 sm:grid-cols-2">
-                {SUGGESTIONS.map((s) => (
-                  <button
-                    key={s}
-                    className="rounded-xl border border-line bg-card px-3.5 py-2.5 text-left text-[12.5px] text-ink-2 transition-colors hover:border-brand hover:bg-brand-soft/40 hover:text-brand disabled:opacity-50"
-                    onClick={() => void ask(s, [])}
-                    disabled={!configured || streaming}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {turns.map((t, i) => (
-            <MessageBubble key={i} turn={t} isLast={i === turns.length - 1} streamingThis={streaming && i === turns.length - 1} />
-          ))}
-          {streaming && reasoning && (
-            <div className="mx-auto max-w-[760px] rounded-lg border border-dashed border-line px-3 py-2 text-[11.5px] leading-relaxed text-ink-3">
-              <span className="mr-1 font-medium">思考中</span>
-              {reasoning.slice(-400)}
-            </div>
-          )}
-          <div ref={endRef} />
-        </div>
-
-        {/* 输入区 */}
-        <div className="border-t border-line bg-sunken/40 p-4">
-          <div className="flex items-end gap-2">
-            <textarea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  const q = input
-                  setInput('')
-                  void ask(q, turns)
-                }
-              }}
-              rows={2}
-              placeholder={configured ? '基于知识库提问…（Enter 发送，Shift+Enter 换行）' : '请先配置模型 API Key'}
-              disabled={!configured || streaming}
-              className="input flex-1 resize-none !bg-card text-[13.5px]"
-              aria-label="提问"
-            />
-            {streaming ? (
-              <button className="btn btn-ghost h-[42px] shrink-0" onClick={stop}>
-                <Square size={13} /> 停止
-              </button>
             ) : (
               <button
-                className="btn btn-primary h-[42px] shrink-0"
-                disabled={!configured || !input.trim()}
-                onClick={() => {
-                  const q = input
-                  setInput('')
-                  void ask(q, turns)
-                }}
+                className={`min-w-0 flex-1 truncate text-left text-[13.5px] ${sessionTitle ? 'font-medium text-ink hover:text-brand' : 'text-ink-3'}`}
+                onClick={() => sessionId && setEditingTitle(true)}
+                title={sessionId ? '点击重命名' : undefined}
+                disabled={!sessionId}
               >
-                <MessageSquare size={14} /> 提问
+                {sessionTitle ?? '新对话'}
               </button>
             )}
+            {sessionId && <span className="shrink-0 text-[11px] text-ink-3">已自动保存</span>}
           </div>
-          {usage && (
-            <div className="mt-2 text-right text-[11px] tabular-nums text-ink-3">
-              本次消耗 {usage.promptTokens.toLocaleString()} + {usage.completionTokens.toLocaleString()} tokens
+
+          {/* 对话区 */}
+          <div className="scrollbar-thin min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-6">
+            {turns.length === 0 && (
+              <div className="flex h-full flex-col items-center justify-center py-14 text-center">
+                <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft text-brand">
+                  <Sparkles size={22} />
+                </div>
+                <h2 className="text-[15px] font-semibold">问点什么，答案只来自你的文档</h2>
+                <p className="mt-1.5 max-w-[420px] text-[12.5px] leading-relaxed text-ink-3">
+                  每次提问会先在「{scopeLabel}」里检索相关文档，再让模型基于文档内容作答，并标注每条结论的来源编号。对话会自动保存到左侧。
+                </p>
+                <div className="mt-6 grid gap-2 sm:grid-cols-2">
+                  {SUGGESTIONS.map((sg) => (
+                    <button
+                      key={sg}
+                      className="rounded-xl border border-line bg-card px-3.5 py-2.5 text-left text-[12.5px] text-ink-2 transition-colors hover:border-brand hover:bg-brand-soft/40 hover:text-brand disabled:opacity-50"
+                      onClick={() => void ask(sg, [])}
+                      disabled={!configured || streaming}
+                    >
+                      {sg}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {turns.map((t, i) => (
+              <MessageBubble key={i} turn={t} isLast={i === turns.length - 1} streamingThis={streaming && i === turns.length - 1} />
+            ))}
+            {streaming && reasoning && (
+              <div className="mx-auto max-w-[760px] rounded-lg border border-dashed border-line px-3 py-2 text-[11.5px] leading-relaxed text-ink-3">
+                <span className="mr-1 font-medium">思考中</span>
+                {reasoning.slice(-400)}
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+
+          {/* 输入区 */}
+          <div className="shrink-0 border-t border-line bg-sunken/40 p-4">
+            <div className="flex items-end gap-2">
+              <textarea
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    const q = input
+                    setInput('')
+                    void ask(q, turns)
+                  }
+                }}
+                rows={2}
+                placeholder={configured ? '基于知识库提问…（Enter 发送，Shift+Enter 换行）' : '请先配置模型 API Key'}
+                disabled={!configured || streaming}
+                className="input flex-1 resize-none !bg-card text-[13.5px]"
+                aria-label="提问"
+              />
+              {streaming ? (
+                <button className="btn btn-ghost h-[42px] shrink-0" onClick={stop}>
+                  <Square size={13} /> 停止
+                </button>
+              ) : (
+                <button
+                  className="btn btn-primary h-[42px] shrink-0"
+                  disabled={!configured || !input.trim()}
+                  onClick={() => {
+                    const q = input
+                    setInput('')
+                    void ask(q, turns)
+                  }}
+                >
+                  <MessageSquare size={14} /> 提问
+                </button>
+              )}
             </div>
-          )}
+            {usage && (
+              <div className="mt-2 text-right text-[11px] tabular-nums text-ink-3">
+                本次消耗 {usage.promptTokens.toLocaleString()} + {usage.completionTokens.toLocaleString()} tokens
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -358,7 +488,12 @@ function ScopePicker({
   onChange: (v: { categoryId?: string; docIds?: string[] }) => void
 }) {
   const [q, setQ] = useState('')
-  const cats = useMemo(() => [...new Set(docs.map((d) => d.categoryPath.split(' / ')[0]))], [docs])
+  /** 顶级分类（按 id 去重，保留顺序）：范围选择用 id，不用名字 */
+  const cats = useMemo(() => {
+    const seen = new Map<string, string>()
+    for (const d of docs) if (!seen.has(d.categoryId)) seen.set(d.categoryId, d.categoryPath.split(' / ')[0])
+    return [...seen.entries()].map(([id, name]) => ({ id, name }))
+  }, [docs])
   const filtered = docs.filter((d) => !q || d.name.toLowerCase().includes(q.toLowerCase()))
   const toggleDoc = (id: string) => {
     const cur = value.docIds ?? []
@@ -371,8 +506,8 @@ function ScopePicker({
           自动（按相关度）
         </Chip>
         {cats.map((c) => (
-          <Chip key={c} active={value.categoryId === c} onClick={() => onChange({ categoryId: c })}>
-            {c}
+          <Chip key={c.id} active={value.categoryId === c.id} onClick={() => onChange({ categoryId: c.id })}>
+            {c.name}
           </Chip>
         ))}
       </div>

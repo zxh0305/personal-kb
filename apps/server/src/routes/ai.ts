@@ -17,6 +17,7 @@ import { ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
 import { extractDocText } from '../lib/extract.ts'
 import { AiError, chatOnce, chatStream, extractJson, getAiSettings, saveAiSettings, type AiSettings, type ChatMsg } from '../lib/ai.ts'
+import { newId, type AiSessionDto, type AiSessionSummary, type AiTurn } from '@zhiji/shared'
 
 export interface DocRow {
   id: string
@@ -182,7 +183,7 @@ export function aiRoutes(db: Client, docsDir: string) {
   /** 可选的文档清单（问答时勾选范围用） */
   app.get('/documents', async (c) => {
     const rows = await db.execute(
-      `SELECT d.id, d.name, d.ext, d.size_bytes, c.name AS cat_name, p.name AS parent_name
+      `SELECT d.id, d.name, d.ext, d.size_bytes, d.category_id, c.name AS cat_name, p.name AS parent_name
        FROM documents d JOIN doc_categories c ON c.id = d.category_id
        LEFT JOIN doc_categories p ON p.id = c.parent_id
        WHERE d.deleted_at IS NULL ORDER BY d.updated_at DESC LIMIT 500`,
@@ -194,11 +195,113 @@ export function aiRoutes(db: Client, docsDir: string) {
         ext: String(r.ext),
         sizeBytes: Number(r.size_bytes),
         categoryPath: r.parent_name == null ? String(r.cat_name) : `${r.parent_name} / ${r.cat_name}`,
+        categoryId: String(r.category_id),
         /** 能否提取文本（老式 doc/ppt 不能） */
         readable: !['doc', 'ppt'].includes(String(r.ext)),
       })),
     })
   })
+
+  /* ---------- 对话记录：自动保存、按范围分组回读 ---------- */
+
+  function toSession(row: Record<string, unknown>): AiSessionDto {
+    return {
+      id: String(row.id),
+      title: String(row.title),
+      categoryId: row.category_id == null ? null : String(row.category_id),
+      docIds: row.doc_ids ? (JSON.parse(String(row.doc_ids)) as string[]) : null,
+      turns: JSON.parse(String(row.turns ?? '[]')) as AiTurn[],
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    }
+  }
+
+  /** 列表；可按范围筛选：?categoryId=xxx，或 ?categoryId=all 表示"全部文档"范围 */
+  app.get('/sessions', async (c) => {
+    const cat = c.req.query('categoryId')
+    const where: string[] = []
+    const args: string[] = []
+    if (cat === 'all') where.push('category_id IS NULL')
+    else if (cat) {
+      where.push('category_id = ?')
+      args.push(cat)
+    }
+    const rows = await db.execute(
+      `SELECT * FROM ai_sessions ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC LIMIT 200`,
+      args,
+    )
+    const items: AiSessionSummary[] = rows.rows.map((r) => {
+      const d = toSession(r)
+      return { id: d.id, title: d.title, categoryId: d.categoryId, docIds: d.docIds, turnCount: d.turns.length, updatedAt: d.updatedAt }
+    })
+    return ok(c, { items })
+  })
+
+  /** 手动追加一问一答（知识库总览等非流式结果用）；没有 sessionId 则新建 */
+  app.post('/sessions/append', async (c) => {
+    const input = parse(
+      z.object({
+        sessionId: z.string().max(40).optional(),
+        question: z.string().trim().min(1).max(200),
+        answer: z.string().min(1).max(200_000),
+        categoryId: z.string().max(40).optional().nullable(),
+      }),
+      await c.req.json().catch(() => ({})),
+    )
+    const id = await appendTurn({ sessionId: input.sessionId, question: input.question, answer: input.answer, refs: [], categoryId: input.categoryId ?? undefined })
+    return ok(c, { sessionId: id })
+  })
+
+  app.get('/sessions/:id', async (c) => {
+    const r = await db.execute('SELECT * FROM ai_sessions WHERE id = ?', [c.req.param('id')])
+    if (!r.rows.length) throw new AiError(404, '对话不存在')
+    return ok(c, toSession(r.rows[0]))
+  })
+
+  /** 改名（标题默认取第一问，用户可改） */
+  app.patch('/sessions/:id', async (c) => {
+    const id = c.req.param('id')
+    const input = parse(z.object({ title: z.string().trim().min(1, '标题不能为空').max(80) }), await c.req.json().catch(() => ({})))
+    const r = await db.execute('UPDATE ai_sessions SET title = ? WHERE id = ?', [input.title, id])
+    if (r.rowsAffected === 0) throw new AiError(404, '对话不存在')
+    return ok(c, { id, title: input.title })
+  })
+
+  app.delete('/sessions/:id', async (c) => {
+    const r = await db.execute('DELETE FROM ai_sessions WHERE id = ?', [c.req.param('id')])
+    if (r.rowsAffected === 0) throw new AiError(404, '对话不存在')
+    return ok(c, { deleted: true })
+  })
+
+  /** 把一问一答追加到会话（没有则新建）。标题取第一问的前 30 字。 */
+  async function appendTurn(opts: {
+    sessionId?: string
+    question: string
+    answer: string
+    refs: { n: number; id: string; name: string; ext: string; category: string; readable: boolean }[]
+    categoryId?: string
+    docIds?: string[]
+  }): Promise<string> {
+    const now = Date.now()
+    let id = opts.sessionId
+    let turns: AiTurn[] = []
+    if (id) {
+      const cur = await db.execute('SELECT turns FROM ai_sessions WHERE id = ?', [id])
+      if (cur.rows.length) turns = JSON.parse(String(cur.rows[0].turns ?? '[]')) as AiTurn[]
+      else id = undefined
+    }
+    turns.push({ role: 'user', content: opts.question }, { role: 'assistant', content: opts.answer, refs: opts.refs })
+    if (id) {
+      await db.execute('UPDATE ai_sessions SET turns = ?, updated_at = ? WHERE id = ?', [JSON.stringify(turns), now, id])
+      return id
+    }
+    const newSid = newId('sess')
+    await db.execute(
+      'INSERT INTO ai_sessions(id, title, category_id, doc_ids, turns, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [newSid, opts.question.slice(0, 30), opts.categoryId ?? null, opts.docIds?.length ? JSON.stringify(opts.docIds) : null, JSON.stringify(turns), now, now],
+    )
+    return newSid
+  }
 
   /* ---------- RAG 问答（SSE 流式） ---------- */
 
@@ -211,6 +314,8 @@ export function aiRoutes(db: Client, docsDir: string) {
         /** 明确指定的文档 id 列表（用户勾选时优先） */
         docIds: z.array(z.string().max(40)).max(20).optional(),
         history: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(8000) })).max(12).optional(),
+        /** 续写已有对话；不传则新建 */
+        sessionId: z.string().max(40).optional(),
       }),
       await c.req.json().catch(() => ({})),
     )
@@ -285,12 +390,25 @@ export function aiRoutes(db: Client, docsDir: string) {
             { role: 'user', content: `【文档内容】\n${context || '（没有检索到任何文档）'}\n\n【用户问题】\n${input.question}` },
           ]
 
+          let answer = ''
           for await (const ev of chatStream(s, msgs, { signal: ac.signal, maxTokens: 4000 })) {
-            if (ev.delta) send({ type: 'delta', text: ev.delta })
+            if (ev.delta) {
+              answer += ev.delta
+              send({ type: 'delta', text: ev.delta })
+            }
             if (ev.reasoning) send({ type: 'reasoning', text: ev.reasoning })
             if (ev.usage) send({ type: 'usage', ...ev.usage })
           }
-          send({ type: 'done' })
+          // 问答完成即落库（有内容才存，避免空会话）
+          let sessionId: string | undefined
+          if (answer.trim()) {
+            try {
+              sessionId = await appendTurn({ sessionId: input.sessionId, question: input.question, answer, refs, categoryId: input.docIds?.length ? undefined : input.categoryId, docIds: input.docIds?.length ? input.docIds : undefined })
+            } catch (e) {
+              console.warn('[ai] 保存对话失败:', (e as Error).message)
+            }
+          }
+          send({ type: 'done', sessionId })
         } catch (e) {
           const err = e as Error
           if (ac.signal.aborted) {
