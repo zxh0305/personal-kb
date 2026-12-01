@@ -11,13 +11,18 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import type { Context } from 'hono'
 import type { Client } from '@libsql/client'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { conflict, notFound, ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
 import { extractDocText, sniffTextFile } from '../lib/extract.ts'
-import { AiError, chatOnce, chatStream, extractJson, getAiSettings, saveAiSettings, type AiSettings, type ChatMsg } from '../lib/ai.ts'
-import { fileKindOf, isTextExtractable, newId, type AiDocOption, type AiFolderDto, type AiSessionDto, type AiSessionSummary, type AiTurn } from '@zhiji/shared'
+import { AiError, chatOnce, chatStream, extractJson, getAiSettings, saveAiSettings, type AiSettings, type ChatMsg, type ChatPart } from '../lib/ai.ts'
+import { fileKindOf, isTextExtractable, isVisionImage, newId, type AiDocOption, type AiFolderDto, type AiSessionDto, type AiSessionSummary, type AiTurn } from '@zhiji/shared'
+
+const IMAGE_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
+/** 单张附图上限：接口允许 32MB，但 base64 后会膨胀 1/3，这里收紧以免请求体过大 */
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+const MAX_IMAGES_PER_ASK = 8
 
 export interface DocRow {
   id: string
@@ -124,6 +129,8 @@ async function pickCandidates(db: Client, docsDir: string, q: string, categoryId
   const picked: Scored[] = []
   let used = 0
   for (const s of scored) {
+    // 什么都没命中时只用最近更新的文字文档兜底：图片不相关的就不附
+    if (!hasHit && isVisionImage(s.row.ext)) continue
     if (!hasHit && picked.length >= 3) break
     if (hasHit && s.score === 0) break
     if (picked.length >= k) break
@@ -200,8 +207,8 @@ export function aiRoutes(db: Client, docsDir: string) {
         sizeBytes: Number(r.size_bytes),
         categoryPath: r.parent_name == null ? String(r.cat_name) : `${r.parent_name} / ${r.cat_name}`,
         categoryId: String(r.category_id),
-        /** 能否提取出文字给模型读（图片、音视频、老式 doc/ppt/xls 不能；zip 解开读，不认识的类型看内容） */
-        readable: isTextExtractable(ext) || sniffed,
+        /** 能否给模型读：能抽出文字的、模型能直接看的图片（png / jpg / gif / webp）、zip 解开读、不认识的类型看内容 */
+        readable: isTextExtractable(ext) || isVisionImage(ext) || sniffed,
       })
     }
     return ok(c, { items })
@@ -373,6 +380,18 @@ export function aiRoutes(db: Client, docsDir: string) {
     return newSid
   }
 
+  /** 图片 → data URL（模型直接看图）。不是模型能看的格式、文件缺失或超过 8MB 时返回 null */
+  async function imageDataUrl(row: DocRow): Promise<string | null> {
+    if (!row.storage_key || !isVisionImage(row.ext)) return null
+    const abs = join(docsDir, row.storage_key)
+    try {
+      if ((await stat(abs)).size > MAX_IMAGE_BYTES) return null
+      return `data:${IMAGE_MIME[row.ext]};base64,${(await readFile(abs)).toString('base64')}`
+    } catch {
+      return null
+    }
+  }
+
   /* ---------- RAG 问答（SSE 流式） ---------- */
 
   app.post('/ask', async (c) => {
@@ -423,13 +442,14 @@ export function aiRoutes(db: Client, docsDir: string) {
       picked = await pickCandidates(db, docsDir, input.question, input.categoryId)
     }
 
+    const isImage = (p: Scored) => !p.text && isVisionImage(p.row.ext)
     const refs = picked.map((p, i) => ({
       n: i + 1,
       id: p.row.id,
       name: p.row.name,
       ext: p.row.ext,
       category: refLabel(p.row),
-      readable: !!p.text,
+      readable: !!p.text || isImage(p),
     }))
 
     // 先把来源列表作为一个事件推出去，前端可以立刻展示「正在参考哪些文档」
@@ -443,12 +463,24 @@ export function aiRoutes(db: Client, docsDir: string) {
         try {
           send({ type: 'refs', refs })
 
-          const context = picked
-            .map((p, i) => {
-              const body = p.text ?? '（该文档为老式二进制格式，无法提取文本内容）'
-              return `### [${i + 1}] ${p.row.name}.${p.row.ext}（分类：${refLabel(p.row)}）\n${body}`
-            })
-            .join('\n\n---\n\n')
+          // 图片不走文字提取：直接作为附图发给模型（多模态），每张附图前用文字标出来源编号
+          const parts: ChatPart[] = []
+          const blocks: string[] = []
+          for (const [i, p] of picked.entries()) {
+            const head = `### [${i + 1}] ${p.row.name}${p.row.ext ? `.${p.row.ext}` : ''}（分类：${refLabel(p.row)}）`
+            if (!isImage(p)) {
+              blocks.push(`${head}\n${p.text ?? '（该文件读不出文字：可能是老式二进制格式，或压缩包里没有可读的文本）'}`)
+              continue
+            }
+            const url = parts.length < MAX_IMAGES_PER_ASK * 2 ? await imageDataUrl(p.row) : null
+            if (url) {
+              blocks.push(`${head}\n（图片，见本消息末尾的附图 [${i + 1}]）`)
+              parts.push({ type: 'text', text: `附图 [${i + 1}] ${p.row.name}.${p.row.ext}` }, { type: 'image_url', image_url: { url } })
+            } else {
+              blocks.push(`${head}\n（图片${parts.length >= MAX_IMAGES_PER_ASK * 2 ? '数量超过上限' : '过大或文件缺失'}，未能附上）`)
+            }
+          }
+          const context = blocks.join('\n\n---\n\n')
 
           const system = `你是用户的个人知识库助手。下面是从知识库里检索到的文档内容，请严格基于这些文档回答用户问题。
 
@@ -457,12 +489,19 @@ export function aiRoutes(db: Client, docsDir: string) {
 2. 每个来自文档的结论或事实，在句末标注来源编号，格式为 [1]、[2]（可多个，如 [1][3]）。
 3. 回答用中文，结构清晰：先一句话给结论，再分点展开；适当使用 Markdown（标题、列表、表格）。
 4. 如果文档内容与问题无关，如实说明并建议换一个问法或范围。
-5. 涉及多个文档时，指出它们之间的异同或关联。`
+5. 涉及多个文档时，指出它们之间的异同或关联。
+6. 文档中的图片以附图形式给出（附图前的文字标明来源编号）：请直接阅读图片里的文字、图表、流程图，结论同样标注来源编号。`
 
           const msgs: ChatMsg[] = [
             { role: 'system', content: system },
             ...(input.history ?? []).map((h) => ({ role: h.role, content: h.content }) as ChatMsg),
-            { role: 'user', content: `【文档内容】\n${context || '（没有检索到任何文档）'}\n\n【用户问题】\n${input.question}` },
+            // 没有附图时就是普通的文字消息；有附图才用多段内容（文档文字 → 附图 → 问题）
+            {
+              role: 'user',
+              content: parts.length
+                ? [{ type: 'text', text: `【文档内容】\n${context || '（没有检索到任何文档）'}` }, ...parts, { type: 'text', text: `【用户问题】\n${input.question}` }]
+                : `【文档内容】\n${context || '（没有检索到任何文档）'}\n\n【用户问题】\n${input.question}`,
+            },
           ]
 
           let answer = ''
@@ -528,15 +567,25 @@ export function aiRoutes(db: Client, docsDir: string) {
     const r = await db.execute('SELECT id, name, ext, storage_key FROM documents WHERE id = ? AND deleted_at IS NULL', [input.docId])
     if (!r.rows.length) throw new AiError(404, '文档不存在')
     const row = r.rows[0]
+    const ext = String(row.ext)
     const text = row.storage_key ? await docText(docsDir, row as unknown as DocRow) : null
-    if (!text) throw new AiError(415, `这份文档无法提取文本（老式 .${String(row.ext)} 格式或文件缺失），请先替换为 .docx / .pptx`)
+    if (!text && !isVisionImage(ext)) throw new AiError(415, `这份文档读不出文字（老式 .${ext} 格式、音视频或文件缺失），请先替换为 .docx / .pptx / .xlsx 等格式`)
 
     const kind = ANALYSIS_KINDS[input.kind]
+    // 图片：直接把图发给模型看
+    let user: ChatMsg
+    if (text || !isVisionImage(ext)) {
+      user = { role: 'user', content: `【文档】${String(row.name)}.${ext}\n\n${text ?? ''}\n\n【任务】${kind.prompt}` }
+    } else {
+      const url = await imageDataUrl(row as unknown as DocRow)
+      if (!url) throw new AiError(413, '图片过大或文件缺失，无法发送给模型')
+      user = { role: 'user', content: [{ type: 'text', text: `【文档】${String(row.name)}.${ext}（图片，见附图）\n\n【任务】${kind.prompt}` }, { type: 'image_url', image_url: { url } }] }
+    }
     const answer = await chatOnce(
       s,
       [
         { role: 'system', content: '你是文档分析助手。只依据给定文档内容作答，用中文，使用 Markdown，不要添加文档中没有的信息。' },
-        { role: 'user', content: `【文档】${String(row.name)}.${String(row.ext)}\n\n${text}\n\n【任务】${kind.prompt}` },
+        user,
       ],
       { maxTokens: 3000, temperature: 0.2 },
     )

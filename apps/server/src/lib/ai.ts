@@ -45,9 +45,12 @@ export class AiError extends ApiError {
   }
 }
 
+/** 多模态消息的一段：文字，或者图片（OpenAI 兼容格式，url 可以是 data: URL） */
+export type ChatPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: 'low' | 'high' | 'original' | 'auto' } }
+
 export interface ChatMsg {
   role: 'system' | 'user' | 'assistant'
-  content: string
+  content: string | ChatPart[]
 }
 
 export interface StreamEvent {
@@ -140,7 +143,14 @@ export async function* chatStream(settings: AiSettings, messages: ChatMsg[], opt
     try {
       detail = (JSON.parse(text) as { error?: { message?: string } }).error?.message ?? text
     } catch {}
-    const hint = res.status === 401 ? 'API Key 无效或已过期' : res.status === 402 ? '账户余额不足' : res.status === 429 ? '请求过于频繁，请稍后再试' : res.status === 404 ? '模型名不存在，请检查设置' : `模型服务返回 ${res.status}`
+    const withImage = messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))
+    const hint =
+      res.status === 401 ? 'API Key 无效或已过期'
+      : res.status === 402 ? '账户余额不足'
+      : res.status === 429 ? '请求过于频繁，请稍后再试'
+      : res.status === 404 ? '模型名不存在，请检查设置'
+      : res.status === 400 && withImage ? '当前模型不支持图片输入，请换用支持视觉的模型（如 deepseek-flash）'
+      : `模型服务返回 ${res.status}`
     throw new AiError(res.status, `${hint}${detail ? `（${detail.slice(0, 160)}）` : ''}`)
   }
   if (!res.body) throw new AiError(0, '模型服务未返回内容')

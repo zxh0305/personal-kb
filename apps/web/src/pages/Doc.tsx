@@ -24,7 +24,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { FILE_KIND_LABEL, fileKindOf, isBrowserImage, isTextExtractable } from '@zhiji/shared'
+import { FILE_KIND_LABEL, fileKindOf, isAiReadable, isBrowserImage } from '@zhiji/shared'
 import type { AiAnalysisKind, DocVersionDto, DocumentDto } from '@zhiji/shared'
 import { AppShell } from '@/components/AppShell'
 import { ErrorBlock, LoadingBlock } from '@/components/States'
@@ -142,7 +142,7 @@ export function DocPage({ id, navigate }: { id: string; navigate: (to: string) =
     retry: false,
     staleTime: Infinity,
   })
-  const aiReadable = !!doc.data && (isTextExtractable(doc.data.ext) || (!!unknownDoc && textProbe.isSuccess))
+  const aiReadable = !!doc.data && (isAiReadable(doc.data.ext) || (!!unknownDoc && textProbe.isSuccess))
 
   return (
     <AppShell

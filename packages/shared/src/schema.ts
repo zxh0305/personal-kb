@@ -266,6 +266,16 @@ export function isPlainTextFile(ext: string): boolean {
 }
 export const PLAIN_TEXT_EXTS: readonly string[] = ['md', 'csv', ...EXTS_BY_KIND.text, ...EXTS_BY_KIND.html]
 
+/** 模型能直接「看」的图片格式（DeepSeek 视觉输入支持 JPEG / PNG / GIF / WebP） */
+export function isVisionImage(ext: string): boolean {
+  return ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext.toLowerCase())
+}
+
+/** AI 能读：能抽出文字，或者是模型能直接看的图片 */
+export function isAiReadable(ext: string): boolean {
+  return isTextExtractable(ext) || isVisionImage(ext)
+}
+
 /** 浏览器 <img> 能直接显示的图片格式 */
 export function isBrowserImage(ext: string): boolean {
   return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico'].includes(ext.toLowerCase())

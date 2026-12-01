@@ -365,3 +365,54 @@ test('AI：会话文件夹 —— 新建 / 改名 / 对话归属与移动 / 删�
   await call('DELETE', `/api/ai/sessions/${s1}`)
   await call('DELETE', `/api/ai/sessions/${s2}`)
 })
+
+test('AI：图片不走文字提取，直接作为附图发给模型（问答 + 单文档分析）', async () => {
+  const form = new FormData()
+  form.append('file', new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 1])], 'E2E 流程图.png', { type: 'image/png' }))
+  const res = await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', headers: { origin: ORIGIN }, body: form }))
+  const png = (await res.json()).data as { id: string }
+  const docs = (await call('GET', '/api/ai/documents')).json!.data as { items: { id: string; readable: boolean }[] }
+  assert.equal(docs.items.find((d) => d.id === png.id)!.readable, true, 'png 对模型可读')
+
+  // 问答：勾选这张图 → 来源里有它且标记可读；发给模型的消息里带 image_url（data URL）
+  scripted = { content: ['这是一张流程图[1]。'] }
+  const askRes = await app.fetch(
+    new Request('http://127.0.0.1/api/ai/ask', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: ORIGIN },
+      body: JSON.stringify({ question: '这张图讲了什么', docIds: [png.id] }),
+    }),
+  )
+  const events = await readSse(askRes)
+  const refs = (events.find((e) => e.type === 'refs') as { refs: { id: string; readable: boolean }[] }).refs
+  assert.equal(refs.length, 1)
+  assert.equal(refs[0].id, png.id)
+  assert.equal(refs[0].readable, true, '图片来源应标记为可读')
+  assert.ok((events.find((e) => e.type === 'done') as { sessionId?: string }).sessionId, '回答完成并保存')
+  type Part = { type: string; text?: string; image_url?: { url: string } }
+  const last = lastBody!.messages![lastBody!.messages!.length - 1] as unknown as { role: string; content: string | Part[] }
+  assert.equal(last.role, 'user')
+  const parts = last.content as Part[]
+  assert.ok(Array.isArray(parts), '带图的消息是多段内容')
+  assert.match((parts[0].text ?? ''), /【文档内容】/, '第一段是文档文字')
+  const img = parts.find((p) => p.type === 'image_url')
+  assert.ok(img?.image_url?.url.startsWith('data:image/png;base64,'), '附图是 png 的 data URL')
+  assert.equal(parts[1].text, '附图 [1] E2E 流程图.png', '附图前标出来源编号')
+  assert.equal(parts[2].type, 'image_url', '附图紧跟在它的标签后面')
+  assert.match((parts[parts.length - 1].text ?? ''), /【用户问题】/, '问题在最后')
+  assert.ok(lastBody!.messages!.slice(0, -1).every((m) => typeof m.content === 'string'), '历史消息不带图')
+
+  // 单文档分析：同样把图发过去
+  lastBody = null
+  const an = await call('POST', '/api/ai/analyze', { docId: png.id, kind: 'summary' })
+  assert.equal(an.status, 200)
+  const anParts = lastBody!.messages![1].content as unknown as Part[]
+  assert.ok(Array.isArray(anParts) && anParts.some((p) => p.type === 'image_url'), '分析请求里带图')
+
+  // 音视频等读不出文字也没有图的：仍然明确拒绝
+  const mp3 = (await (await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', headers: { origin: ORIGIN }, body: (() => { const f = new FormData(); f.append('file', new File(['ID3'], 'E2E 录音.mp3', { type: 'audio/mpeg' })); return f })() }))).json()).data as { id: string }
+  assert.equal((await call('POST', '/api/ai/analyze', { docId: mp3.id, kind: 'summary' })).status, 415)
+
+  await call('DELETE', `/api/library/${png.id}`)
+  await call('DELETE', `/api/library/${mp3.id}`)
+})

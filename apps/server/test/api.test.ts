@@ -737,7 +737,7 @@ test('知识库：网页 / 表格 / 文本类能读出文字，图片不能；�
   assert.equal(r.get(csv.id), true)
   assert.equal(r.get(py.id), true)
   assert.equal(r.get(xlsx.id), true)
-  assert.equal(r.get(png.id), false)
+  assert.equal(r.get(png.id), true, 'png 模型能直接看图，算可读')
   const ids = async (q: string) => (((await call('GET', `/api/library?${q}`)).json!.data as { items: { id: string }[] }).items.map((i) => i.id))
   assert.ok((await ids('kind=image')).includes(png.id) && !(await ids('kind=image')).includes(html.id))
   assert.ok((await ids('kind=html')).includes(html.id))
