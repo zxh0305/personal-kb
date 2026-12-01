@@ -68,10 +68,12 @@ export function GlobalSearch({ openSignal }: { openSignal?: number } = {}) {
   const [cursor, setCursor] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  // 由父组件通过 openSignal 触发打开（⌘K 的全局监听在 AppShell 里）
+  // 由父组件通过 openSignal 触发打开并聚焦（⌘K 的全局监听在 AppShell 里）
   useEffect(() => {
     if (!openSignal) return
     setOpen(true)
+    inputRef.current?.focus()
+    inputRef.current?.select()
   }, [openSignal])
 
   // Esc：收起并清空
@@ -185,42 +187,41 @@ export function GlobalSearch({ openSignal }: { openSignal?: number } = {}) {
   ].filter((g) => g.rows.length)
 
   return (
-    <div ref={rootRef} className="relative flex min-w-0 flex-1 justify-end">
-      {/* 输入框常驻：聚焦即激活，激活时向左拉宽占满导航栏 */}
+    <div ref={rootRef} className="relative mt-3">
+      {/* 输入框常驻侧栏：点进去和取消后一样大（宽高固定），只换边框颜色和底色 */}
       <div
-        className={`flex items-center gap-2 rounded-[10px] border bg-card transition-[max-width,border-color,box-shadow] duration-200 ${
-          open ? 'max-w-[640px] flex-1 border-brand shadow-[0_0_0_3px_rgb(63_125_251/0.12)]' : 'max-w-[320px] flex-1 border-line hover:border-edge'
+        className={`flex h-9 items-center gap-2 rounded-[9px] border px-2.5 transition-colors ${
+          open ? 'border-brand bg-card shadow-[0_0_0_3px_rgb(63_125_251/0.12)]' : 'border-transparent bg-sunken hover:bg-raise'
         }`}
       >
-        <Search size={14} className={`ml-3 shrink-0 ${open ? 'text-brand' : 'text-ink-3'}`} />
+        <Search size={14} className={`shrink-0 ${open ? 'text-brand' : 'text-ink-3'}`} />
         <input
           ref={inputRef}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onFocus={() => setOpen(true)}
           onKeyDown={onKeyDown}
-          placeholder="搜索待办、笔记、文档…"
+          placeholder="搜索待办、笔记、文档"
           aria-label="搜索"
-          className="min-w-0 flex-1 bg-transparent py-2 text-[13.5px] text-ink outline-none placeholder:text-ink-3"
+          className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
         />
         {open && q ? (
-          <button onMouseDown={(e) => e.preventDefault()} onClick={() => setQ('')} className="mr-2 rounded p-0.5 text-ink-3 hover:text-ink" aria-label="清空">
+          <button onMouseDown={(e) => e.preventDefault()} onClick={() => setQ('')} className="shrink-0 rounded p-0.5 text-ink-3 hover:text-ink" aria-label="清空">
             <X size={13} />
           </button>
         ) : (
-          <kbd className="mr-3 hidden rounded border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3 sm:block">⌘K</kbd>
+          <kbd className="shrink-0 rounded border border-line bg-card px-1.5 py-0.5 text-[10.5px] text-ink-3">⌘K</kbd>
         )}
       </div>
 
-      {/* 结果列表：紧贴输入框下方的浮层，不加全屏遮罩，页面保持可见可操作 */}
+      {/* 结果列表：从搜索框左缘向右展开的浮层（侧栏太窄放不下结果），不加全屏遮罩，页面保持可见可操作 */}
       {open && (
         <div
           role="listbox"
           aria-label="搜索结果"
-          className="rise-in absolute right-0 top-[calc(100%+6px)] z-[110] w-[min(640px,calc(100vw-32px))] overflow-hidden rounded-xl border border-edge bg-card shadow-[0_18px_50px_rgb(20_30_50/0.22)]"
+          className="rise-in absolute left-0 top-[calc(100%+6px)] z-[110] w-[480px] max-w-[calc(100vw-60px)] overflow-hidden rounded-xl border border-edge bg-card shadow-[0_18px_50px_rgb(20_30_50/0.22)]"
         >
           <div className="max-h-[56vh] overflow-y-auto scrollbar-thin p-2">
-          <div className="max-h-[52vh] overflow-y-auto scrollbar-thin p-2">
             {capture && (
               <button
                 onClick={() => void runCapture()}
@@ -276,8 +277,6 @@ export function GlobalSearch({ openSignal }: { openSignal?: number } = {}) {
                 })}
               </div>
             ))}
-          </div>
-
           </div>
           {flat.length > 0 && (
             <div className="border-t border-line px-4 py-2 text-right text-[11px] text-ink-3">{flat.length} 条结果</div>

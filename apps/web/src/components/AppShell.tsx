@@ -77,32 +77,19 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
   const { data: overview } = useOverview()
   const { data: settings } = useSettings()
 
-  // ⌘K：首页直接聚焦搜索；其它页面跳回首页再聚焦（搜索框只在首页显示）
+  // ⌘K：聚焦侧栏里的搜索框（侧栏所有页面都在，不用跳页）；窄屏下侧栏是抽屉，先拉开
   const [searchSignal, setSearchSignal] = useState(0)
-  const isHome = active === 'home'
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        if (isHome) setSearchSignal((n) => n + 1)
-        else {
-          window.history.pushState({}, '', '/')
-          window.dispatchEvent(new Event('zhiji:navigate'))
-          sessionStorage.setItem('zhiji:focus-search', '1')
-        }
+        if (!window.matchMedia('(min-width: 1024px)').matches) setMobileOpen(true)
+        setSearchSignal((n) => n + 1)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [isHome])
-  // 从别的页面 ⌘K 跳过来：挂载后聚焦搜索
-  useEffect(() => {
-    if (!isHome) return
-    if (sessionStorage.getItem('zhiji:focus-search') === '1') {
-      sessionStorage.removeItem('zhiji:focus-search')
-      setSearchSignal((n) => n + 1)
-    }
-  }, [isHome])
+  }, [])
   const counts = overview?.counts
 
   const drawerRef = useRef<HTMLElement>(null)
@@ -113,11 +100,10 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
     setMobileOpen(false)
   }, [active])
 
-  // 抽屉：打开后聚焦第一个链接；Esc 关闭；关闭后焦点回到汉堡按钮
+  // 抽屉：打开后聚焦第一个链接（焦点已在抽屉里则不抢）；Esc 关闭；关闭后焦点回到汉堡按钮
   useEffect(() => {
     if (!mobileOpen) return
-    const first = drawerRef.current?.querySelector<HTMLElement>('a, button')
-    first?.focus()
+    if (!drawerRef.current?.contains(document.activeElement)) drawerRef.current?.querySelector<HTMLElement>('a, button')?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMobileOpen(false)
@@ -162,6 +148,9 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
             <X size={16} />
           </button>
         </div>
+
+        {/* 搜索：在侧栏里，所有页面都有。点进去和取消后一样大，只换边框颜色 */}
+        <GlobalSearch openSignal={searchSignal} />
 
         <nav className="mt-3 flex flex-col gap-0.5">
           {NAV.map((item) => (
@@ -230,43 +219,17 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
 
       {/* ---------- 主区域 ---------- */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* 顶栏只在首页（承载搜索）；其它页面不渲染，内容直接顶上去 */}
-        {isHome && (
-          <header className="sticky top-0 z-30 border-b border-line/80 bg-bg/85 backdrop-blur-md">
-            <div className="mx-auto flex items-center gap-3 px-5 py-3 lg:px-9" style={{ maxWidth }}>
-              <button
-                ref={menuBtnRef}
-                className="rounded-lg border border-line bg-card p-1.5 text-ink-2 lg:hidden"
-                onClick={() => setMobileOpen(true)}
-                aria-label="打开导航"
-                aria-expanded={mobileOpen}
-                aria-controls="app-drawer"
-              >
-                <Menu size={16} />
-              </button>
-              <GlobalSearch openSignal={searchSignal} />
-              <div className="ml-auto flex items-center gap-2 lg:hidden">
-                <NewMenu
-                  onNewTodo={() => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-todo' }))}
-                  onNewNote={() => window.dispatchEvent(new CustomEvent('zhiji:action', { detail: 'new-note' }))}
-                />
-              </div>
-            </div>
-          </header>
-        )}
-        {/* 移动端在其它页面也需要导航按钮 */}
-        {!isHome && (
-          <button
-            ref={menuBtnRef}
-            className="fixed left-4 top-4 z-40 rounded-lg border border-line bg-card p-1.5 text-ink-2 lg:hidden"
-            onClick={() => setMobileOpen(true)}
-            aria-label="打开导航"
-            aria-expanded={mobileOpen}
-            aria-controls="app-drawer"
-          >
-            <Menu size={16} />
-          </button>
-        )}
+        {/* 没有顶栏：搜索在侧栏，所有页面内容直接顶上去。移动端用悬浮的导航按钮 */}
+        <button
+          ref={menuBtnRef}
+          className="fixed left-4 top-4 z-40 rounded-lg border border-line bg-card p-1.5 text-ink-2 lg:hidden"
+          onClick={() => setMobileOpen(true)}
+          aria-label="打开导航"
+          aria-expanded={mobileOpen}
+          aria-controls="app-drawer"
+        >
+          <Menu size={16} />
+        </button>
 
         <main className="mx-auto w-full flex-1 px-5 pb-20 pt-6 lg:px-9 lg:pt-7" style={{ maxWidth }}>
           <div className="mb-6 flex flex-wrap items-end justify-between gap-4 max-sm:items-start">
