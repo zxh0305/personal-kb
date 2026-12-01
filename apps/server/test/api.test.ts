@@ -644,7 +644,7 @@ test('回收站：待办进回收站、可恢复、可彻底删除；原清单�
   await call('DELETE', `/api/todos/${t.id}`)
   await call('DELETE', `/api/todos/${t2.id}`)
   assert.equal((await call('DELETE', `/api/todos/${t.id}/purge`)).status, 200)
-  assert.equal((await call('GET', '/api/todos/trash')).json!.data.items.some((i: { id: string }) => i.id === t.id), false)
+  assert.equal(((await call('GET', '/api/todos/trash')).json!.data as { items: { id: string }[] }).items.some((i) => i.id === t.id), false)
   const emptied = (await call('POST', '/api/todos/trash/empty')).json!.data as { purged: number }
   assert.ok(emptied.purged >= 1)
 })

@@ -249,7 +249,7 @@ test('AI：上游 429/余额不足等错误转成中文提示', async () => {
   assert.match(r.json!.error!.message, /请求过于频繁/)
 })
 
-test('AI：对话自动保存、同范围续写、按分组回读、改名与删除', async () => {
+test('AI：对话自动保存、同范围续写、按三种范围分组回读、改名与删除', async () => {
   const cats = (await (await app.fetch(new Request('http://127.0.0.1/api/library/categories', { headers: { origin: ORIGIN } }))).json()) as { data: { id: string; name: string }[] }
   const catA = cats.data[0].id
   const ask = async (body: Record<string, unknown>) => {
@@ -277,12 +277,22 @@ test('AI：对话自动保存、同范围续写、按分组回读、改名与删
   const sidA = (e3.find((e) => e.type === 'done') as { sessionId?: string }).sessionId
   assert.ok(sidA && sidA !== sid)
 
-  // 按分组回读：「全部」分组包含第一个会话且不含分类 A 的；分类 A 分组只有 sidA
-  const all = (await call('GET', '/api/ai/sessions?categoryId=all')).json!.data as { items: { id: string }[] }
-  assert.ok(all.items.some((i) => i.id === sid), '全部分组应包含 sid')
-  assert.ok(!all.items.some((i) => i.id === sidA), '全部分组不应包含分类 A 的会话')
-  const inA = (await call('GET', `/api/ai/sessions?categoryId=${catA}`)).json!.data as { items: { id: string }[] }
-  assert.deepEqual(inA.items.map((i) => i.id), [sidA])
+  // 勾选指定文档的会话：即使这些文档就在分类 A 里，也归「指定文档」而不是分类 A
+  const doc = await upload('会话范围测试.md', '# 指定文档的内容\n\n这是一段用来做检索的文本。', catA)
+  scripted = { content: ['指定文档的回答。'] }
+  const e4 = await ask({ question: '指定文档的问题', docIds: [doc.id] })
+  const sidD = (e4.find((e) => e.type === 'done') as { sessionId?: string }).sessionId
+  assert.ok(sidD && sidD !== sid && sidD !== sidA)
+
+  // 按分组回读：三种范围互斥 —— 全部文档 / 分类 A / 指定文档
+  // （前面的 RAG 用例也留下过会话，所以只看本用例建的这三个）
+  const known = [sid, sidA, sidD]
+  const ids = async (q?: string) =>
+    ((await call('GET', `/api/ai/sessions${q ? `?categoryId=${q}` : ''}`)).json!.data as { items: { id: string }[] }).items.map((i) => i.id).filter((id) => known.includes(id))
+  assert.deepEqual(await ids('all'), [sid], '「全部文档」分组里只有 sid')
+  assert.deepEqual(await ids(catA), [sidA], '分类 A 分组里只有 sidA')
+  assert.deepEqual(await ids('docs'), [sidD], '「指定文档」分组里只有 sidD')
+  assert.deepEqual((await ids()).sort(), known.sort(), '不带筛选时三个会话都在')
 
   // 改名 / 删除
   assert.equal((await call('PATCH', `/api/ai/sessions/${sid}`, { title: '改名后' })).status, 200)
@@ -290,4 +300,6 @@ test('AI：对话自动保存、同范围续写、按分组回读、改名与删
   assert.equal((await call('DELETE', `/api/ai/sessions/${sidA}`)).status, 200)
   assert.equal((await call('GET', `/api/ai/sessions/${sidA}`)).status, 404)
   await call('DELETE', `/api/ai/sessions/${sid}`)
+  await call('DELETE', `/api/ai/sessions/${sidD}`)
+  await call('DELETE', `/api/library/${doc.id}`)
 })

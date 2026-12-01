@@ -5,6 +5,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  ChevronRight,
   FileText,
   KeyRound,
   Loader2,
@@ -35,7 +36,12 @@ interface Turn {
   error?: string
 }
 
-const HISTORY_KEY = (cat: string | undefined) => ['ai-sessions', cat ?? ''] as const
+function toggleIn(set: Set<string>, key: string): Set<string> {
+  const next = new Set(set)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  return next
+}
 
 const SUGGESTIONS = [
   '帮我总结知识库里所有文档的核心主题',
@@ -60,11 +66,15 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
   const [reasoning, setReasoning] = useState('')
   const [scope, setScope] = useState<{ categoryId?: string; docIds?: string[] }>({})
   const [scopeOpen, setScopeOpen] = useState(false)
-  /** 历史对话：按当前参考范围过滤（与本次问答的范围一致，"根据分组保存回读"） */
+  /** 全部对话记录：左侧按「参考的资源」分组展示（全部文档 / 各分类 / 指定文档） */
   const sessions = useQuery({
-    queryKey: HISTORY_KEY(scope.categoryId),
-    queryFn: () => api.get<{ items: AiSessionSummary[] }>(`/ai/sessions${scope.categoryId ? `?categoryId=${encodeURIComponent(scope.categoryId)}` : '?categoryId=all'}`),
+    queryKey: ['ai-sessions'],
+    queryFn: () => api.get<{ items: AiSessionSummary[] }>('/ai/sessions'),
   })
+  /** 原位确认删除：第一次点垃圾桶变成红色「确认」，再点才真删 */
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  /** 折叠的分组 key（默认全部展开） */
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [usage, setUsage] = useState<{ promptTokens: number; completionTokens: number } | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -79,6 +89,12 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
   const ask = async (question: string, history: Turn[]) => {
     const q = question.trim()
     if (!q || streaming) return
+    // 「指定文档」模式但一篇都没勾选：不能悄悄退回全部文档，否则这次对话会归到「全部文档」组
+    if (scope.docIds && scope.docIds.length === 0) {
+      toast.error('请先勾选要参考的文档')
+      setScopeOpen(true)
+      return
+    }
     abortRef.current = new AbortController()
     setTurns((t) => [...t, { role: 'user', content: q }])
     setStreaming(true)
@@ -136,6 +152,19 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
 
   const stop = () => abortRef.current?.abort()
 
+  // 点击页面其它地方时，取消原位的删除确认
+  useEffect(() => {
+    if (!confirmDeleteId) return
+    // 按下的位置在正在确认的那一行里就不算「点别处」：
+    // 否则 mousedown 会先把「确认」换回垃圾桶，随后的 click 就落在了垃圾桶上
+    const onDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement | null | undefined)?.closest?.('[data-confirm-delete]')) return
+      setConfirmDeleteId(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [confirmDeleteId])
+
   const scopeScopePicker = scopeOpen ? (
     <>
       <div className="fixed inset-0 z-10" onClick={() => setScopeOpen(false)} />
@@ -178,9 +207,12 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
     if (streaming) stop()
     try {
       const d = await api.get<AiSessionDto>(`/ai/sessions/${id}`)
+      // 参考范围跟着会话走：回读哪一组的对话，追问就还在那一组的范围里
+      setScope(d.docIds?.length ? { docIds: d.docIds } : d.categoryId ? { categoryId: d.categoryId } : {})
       setTurns(d.turns.map((t) => ({ ...t })))
       setSessionId(d.id)
       setSessionTitle(d.title)
+      setConfirmDeleteId(null)
     } catch (e) {
       toast.error((e as Error).message)
     }
@@ -193,6 +225,7 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
   }
   const deleteSession = async (id: string) => {
     await api.del(`/ai/sessions/${id}`).catch(() => {})
+    setConfirmDeleteId(null)
     if (id === sessionId) newSession()
     void sessions.refetch()
   }
@@ -205,11 +238,58 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
   }
 
   const configured = settings.data?.hasKey ?? false
-  const scopeLabel = scope.docIds?.length
-    ? `已选 ${scope.docIds.length} 篇`
+  /** 范围有三种互斥形态：{} = 全部文档；{ categoryId } = 某个分类；{ docIds } = 指定文档（数组为空 = 还没勾选） */
+  const scopeLabel = scope.docIds
+    ? scope.docIds.length
+      ? `已选 ${scope.docIds.length} 篇`
+      : '指定文档（未勾选）'
     : scope.categoryId
       ? docs.data?.items.find((d) => d.categoryId === scope.categoryId)?.categoryPath.split(' / ')[0] ?? '指定分类'
       : '全部文档'
+  /** 当前范围对应的分组 key：与左侧分组的 key 同一套编码 */
+  const scopeGroupKey = scope.docIds ? 'docs' : scope.categoryId ? `cat:${scope.categoryId}` : 'all'
+
+  /** 按参考资源分组：顺序 = 全部文档 → 各分类（按知识库里的顺序）→ 指定文档；空组不显示 */
+  const groups = useMemo(() => {
+    const list = sessions.data?.items ?? []
+    const catName = new Map<string, string>()
+    for (const d of docs.data?.items ?? []) if (!catName.has(d.categoryId)) catName.set(d.categoryId, d.categoryPath.split(' / ')[0])
+    const byKey = new Map<string, AiSessionSummary[]>()
+    for (const it of list) {
+      const key = it.docIds?.length ? 'docs' : it.categoryId ? `cat:${it.categoryId}` : 'all'
+      const arr = byKey.get(key) ?? []
+      arr.push(it)
+      byKey.set(key, arr)
+    }
+    const out: { key: string; label: string; items: AiSessionSummary[]; catId?: string }[] = []
+    const seen = new Set<string>()
+    const push = (key: string, label: string, catId?: string) => {
+      seen.add(key)
+      const items = byKey.get(key)
+      if (items?.length) out.push({ key, label, items, catId })
+    }
+    push('all', '全部文档')
+    for (const [id, name] of catName) push(`cat:${id}`, name, id)
+    // 分类删掉之后，它的对话没人改归属；不能让这些对话跟着分类一起从列表里消失
+    for (const it of list) if (it.categoryId && !it.docIds?.length && !seen.has(`cat:${it.categoryId}`)) push(`cat:${it.categoryId}`, '已删除的分类', it.categoryId)
+    push('docs', '指定文档')
+    return out
+  }, [sessions.data, docs.data])
+
+  /** 点左侧分组名：把参考范围切到该资源并开始新对话，之后的对话就归在这个组里 */
+  const switchGroup = (g: { key: string; catId?: string }) => {
+    if (g.key === scopeGroupKey) return
+    if (streaming) stop()
+    // 「指定文档」没有固定范围：进入指定文档模式并打开选择器，等用户勾选
+    if (g.key === 'docs') {
+      setScope({ docIds: [] })
+      setScopeOpen(true)
+    } else setScope(g.key === 'all' ? {} : { categoryId: g.catId })
+    setTurns([])
+    setSessionId(null)
+    setSessionTitle(null)
+    setConfirmDeleteId(null)
+  }
 
   return (
     <AppShell
@@ -263,28 +343,86 @@ export function InsightsPage({ navigate }: { navigate: (to: string) => void }) {
           </div>
           <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
             {sessions.isLoading && <p className="px-2 py-3 text-[12px] text-ink-3">加载中…</p>}
-            {sessions.data && sessions.data.items.length === 0 && (
-              <p className="px-2 py-3 text-[12px] leading-relaxed text-ink-3">这个范围下还没有对话。提问后会自动保存在这里。</p>
+            {sessions.data && groups.length === 0 && (
+              <p className="px-2 py-3 text-[12px] leading-relaxed text-ink-3">还没有对话记录。提问后会按参考的资源自动归到下面的分组里。</p>
             )}
-            {(sessions.data?.items ?? []).map((it) => (
-              <div
-                key={it.id}
-                className={`group flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-[12.5px] transition-colors ${it.id === sessionId ? 'bg-brand-soft font-medium text-brand' : 'text-ink-2 hover:bg-raise'}`}
-                onClick={() => void openSession(it.id)}
-              >
-                <span className="min-w-0 flex-1 truncate">{it.title}</span>
-                <button
-                  className="shrink-0 rounded p-0.5 text-ink-3 opacity-0 hover:bg-danger-soft hover:text-danger group-hover:opacity-100"
-                  aria-label={`删除对话 ${it.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void deleteSession(it.id)
-                  }}
-                >
-                  <Trash2 size={11} />
-                </button>
-              </div>
-            ))}
+            {groups.map((g) => {
+              const activeGroup = g.key === scopeGroupKey
+              const collapsed = collapsedGroups.has(g.key)
+              return (
+                <div key={g.key} className="mb-1">
+                  {/* 分组头：箭头折叠 / 展开；点名称 = 切到该资源并开始新对话 */}
+                  <div className={`flex items-center rounded-lg pr-2 text-[11.5px] font-medium ${activeGroup ? 'bg-brand-soft text-brand' : 'text-ink-2'}`}>
+                    <button
+                      className={`flex h-full shrink-0 items-center rounded-md px-1 py-1.5 ${activeGroup ? 'hover:bg-brand/10' : 'hover:bg-raise'}`}
+                      onClick={() => setCollapsedGroups((prev) => toggleIn(prev, g.key))}
+                      aria-expanded={!collapsed}
+                      aria-label={`${collapsed ? '展开' : '折叠'}「${g.label}」`}
+                    >
+                      <ChevronRight size={12} className={`transition-transform ${collapsed ? '' : 'rotate-90'}`} />
+                    </button>
+                    <button
+                      className={`flex min-w-0 flex-1 items-center gap-1 py-1.5 text-left ${activeGroup ? '' : 'transition-colors hover:text-brand'}`}
+                      onClick={() => {
+                        if (!activeGroup) return switchGroup(g)
+                        // 已在「指定文档」但还没勾选：再点一下名称把选择器叫回来
+                        if (g.key === 'docs' && !scope.docIds?.length) setScopeOpen(true)
+                      }}
+                      title={activeGroup ? '当前参考范围' : `切到「${g.label}」并开始新对话`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{g.label}</span>
+                      <span className={`shrink-0 text-[10.5px] tabular-nums ${activeGroup ? 'text-brand/80' : 'text-ink-3'}`}>{g.items.length}</span>
+                    </button>
+                  </div>
+                  {/* 该组下的对话 */}
+                  {!collapsed && (
+                    <div className="mt-0.5 pl-3">
+                      {g.items.map((it) => {
+                        const active = it.id === sessionId
+                        const confirming = confirmDeleteId === it.id
+                        return (
+                          // data-confirm-delete：正在确认的这一行整体不算「点别处」
+                          <div
+                            key={it.id}
+                            data-confirm-delete={confirming ? 'true' : undefined}
+                            className={`group flex cursor-pointer items-center gap-1 rounded-lg py-1.5 pr-1.5 pl-2 text-[12.5px] transition-colors ${
+                              active ? 'bg-brand-soft font-medium text-brand' : 'text-ink-2 hover:bg-raise'
+                            }`}
+                            onClick={() => (confirming ? setConfirmDeleteId(null) : void openSession(it.id))}
+                          >
+                            <span className="min-w-0 flex-1 truncate">{it.title}</span>
+                            {confirming ? (
+                              <button
+                                className="shrink-0 rounded-md bg-danger px-2 py-0.5 text-[11.5px] font-medium text-white transition-colors hover:bg-[#c2413d]"
+                                aria-label={`确认删除对话 ${it.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void deleteSession(it.id)
+                                }}
+                              >
+                                确认
+                              </button>
+                            ) : (
+                              <button
+                                className="shrink-0 rounded p-0.5 text-ink-3 opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                                aria-label={`删除对话 ${it.title}`}
+                                title="删除"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setConfirmDeleteId(it.id)
+                                }}
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
           <div className="shrink-0 border-t border-line px-2 pt-2 text-[11px] text-ink-3">{docs.data ? `${readableCount} 篇可读取` : ''}</div>
         </aside>
@@ -502,7 +640,7 @@ function ScopePicker({
   return (
     <div className="absolute left-0 top-[calc(100%+6px)] z-20 w-[360px] rounded-xl border border-edge bg-card p-2 shadow-pop">
       <div className="flex flex-wrap gap-1.5 p-1">
-        <Chip active={!value.categoryId && !value.docIds?.length} onClick={() => onChange({})}>
+        <Chip active={!value.categoryId && value.docIds == null} onClick={() => onChange({})}>
           自动（按相关度）
         </Chip>
         {cats.map((c) => (

@@ -218,10 +218,12 @@ export function aiRoutes(db: Client, docsDir: string) {
 
   /** 列表；可按范围筛选：?categoryId=xxx，或 ?categoryId=all 表示"全部文档"范围 */
   app.get('/sessions', async (c) => {
+    // 范围筛选（三种互斥）：all = 全部文档自动选取；docs = 勾选了指定文档；其它 = 分类 id
     const cat = c.req.query('categoryId')
     const where: string[] = []
     const args: string[] = []
-    if (cat === 'all') where.push('category_id IS NULL')
+    if (cat === 'all') where.push('category_id IS NULL AND doc_ids IS NULL')
+    else if (cat === 'docs') where.push('doc_ids IS NOT NULL')
     else if (cat) {
       where.push('category_id = ?')
       args.push(cat)
