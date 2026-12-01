@@ -612,3 +612,39 @@ test('知识库：分类重命名，同层级重名被拒绝', async () => {
   await call('DELETE', `/api/library/categories/${a.id}`)
   await call('DELETE', `/api/library/categories/${b.id}`)
 })
+
+test('回收站：待办进回收站、可恢复、可彻底删除；原清单已删时恢复进收件箱', async () => {
+  const lists = (await call('GET', '/api/todos/lists')).json!.data as { id: string; name: string; isInbox: boolean }[]
+  const inbox = lists.find((l) => l.isInbox)!
+  const t = (await call('POST', '/api/todos', { title: '回收站待办测试', listId: inbox.id })).json!.data as { id: string }
+
+  // 删除 → 出现在回收站
+  await call('DELETE', `/api/todos/${t.id}`)
+  const trash = (await call('GET', '/api/todos/trash')).json!.data as { items: { id: string; kind: string; name: string; location: string }[] }
+  const hit = trash.items.find((i) => i.id === t.id)
+  assert.ok(hit, '已删待办应在回收站')
+  assert.equal(hit!.kind, 'todo')
+  assert.equal(hit!.location, '收件箱')
+
+  // 恢复 → 回到原清单
+  const restored = (await call('POST', `/api/todos/${t.id}/restore`)).json!.data as { listId: string; relisted: boolean }
+  assert.equal(restored.listId, inbox.id)
+  assert.equal(restored.relisted, false)
+
+  // 原清单被删除后恢复 → 落回收件箱
+  const list = (await call('POST', '/api/todos/lists', { name: '即将删除的清单' })).json!.data as { id: string }
+  const t2 = (await call('POST', '/api/todos', { title: '清单会消失的待办', listId: list.id })).json!.data as { id: string }
+  await call('DELETE', `/api/todos/${t2.id}`)
+  await call('DELETE', `/api/todos/lists/${list.id}`)
+  const r2 = (await call('POST', `/api/todos/${t2.id}/restore`)).json!.data as { listId: string; relisted: boolean }
+  assert.equal(r2.listId, inbox.id, '原清单已删时应进收件箱')
+  assert.equal(r2.relisted, true)
+
+  // 彻底删除 / 清空
+  await call('DELETE', `/api/todos/${t.id}`)
+  await call('DELETE', `/api/todos/${t2.id}`)
+  assert.equal((await call('DELETE', `/api/todos/${t.id}/purge`)).status, 200)
+  assert.equal((await call('GET', '/api/todos/trash')).json!.data.items.some((i: { id: string }) => i.id === t.id), false)
+  const emptied = (await call('POST', '/api/todos/trash/empty')).json!.data as { purged: number }
+  assert.ok(emptied.purged >= 1)
+})

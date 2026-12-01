@@ -233,6 +233,40 @@ export function todoRoutes(db: Client) {
     return ok(c, out)
   })
 
+  /* ---------- 回收站（待办） ---------- */
+
+  app.get('/trash', async (c) => {
+    const rows = await db.execute(
+      `SELECT t.id, t.title, t.done, t.due_at, t.deleted_at, t.updated_at,
+              l.name AS list_name, l.deleted_at AS list_deleted
+       FROM todos t LEFT JOIN todo_lists l ON l.id = t.list_id
+       WHERE t.deleted_at IS NOT NULL
+       ORDER BY t.deleted_at DESC LIMIT 300`,
+    )
+    return ok(c, {
+      items: rows.rows.map((r) => ({
+        id: String(r.id),
+        kind: 'todo' as const,
+        name: String(r.title),
+        location: r.list_name == null ? '' : String(r.list_name) + (r.list_deleted == null ? '' : '（已删除）'),
+        done: Number(r.done) === 1,
+        deletedAt: Number(r.deleted_at),
+        updatedAt: Number(r.updated_at),
+      })),
+    })
+  })
+
+  app.delete('/:id/purge', async (c) => {
+    const r = await db.execute('DELETE FROM todos WHERE id = ? AND deleted_at IS NOT NULL', [c.req.param('id')])
+    if (r.rowsAffected === 0) throw notFound('回收站中的待办')
+    return ok(c, { purged: true })
+  })
+
+  app.post('/trash/empty', async (c) => {
+    const r = await db.execute('DELETE FROM todos WHERE deleted_at IS NOT NULL')
+    return ok(c, { purged: r.rowsAffected })
+  })
+
   app.get('/:id', async (c) => {
     const r = await db.execute(`${TODO_SELECT} AND t.id = ?`, [c.req.param('id')])
     if (!r.rows.length) throw notFound('待办')
@@ -313,13 +347,26 @@ export function todoRoutes(db: Client) {
   app.post('/:id/restore', async (c) => {
     const id = c.req.param('id')
     const now = Date.now()
+    // 所属清单已删除时，恢复后放进收件箱，否则这条待办在任何视图里都看不到
+    const cur = await db.execute(
+      `SELECT t.list_id FROM todos t LEFT JOIN todo_lists l ON l.id = t.list_id AND l.deleted_at IS NULL
+       WHERE t.id = ? AND t.deleted_at IS NOT NULL`,
+      [id],
+    )
+    if (!cur.rows.length) throw notFound('待办')
+    let listId = String(cur.rows[0].list_id)
+    const inbox = await db.execute('SELECT id FROM todo_lists WHERE is_inbox = 1 AND deleted_at IS NULL LIMIT 1')
+    if (!inbox.rows.length) throw conflict('没有可用的清单，无法恢复')
+    const inboxId = String(inbox.rows[0].id)
+    const listGone = cur.rows[0].list_id == null || !(await db.execute('SELECT 1 FROM todo_lists WHERE id = ? AND deleted_at IS NULL', [listId])).rows.length
+    if (listGone) listId = inboxId
     const r = await db.execute(
-      'UPDATE todos SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL',
-      [now, id],
+      'UPDATE todos SET deleted_at = NULL, list_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL',
+      [listId, now, id],
     )
     if (r.rowsAffected === 0) throw notFound('待办')
     const row = await db.execute(`${TODO_SELECT} AND t.id = ?`, [id])
-    return ok(c, toTodo(row.rows[0]))
+    return ok(c, { ...toTodo(row.rows[0]), relisted: listGone })
   })
 
   app.delete('/:id', async (c) => {

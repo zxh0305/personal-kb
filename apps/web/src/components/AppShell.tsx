@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   Moon,
   Sun,
+  Trash2,
   Menu,
   PenLine,
   Settings2,
@@ -183,6 +184,7 @@ export function AppShell({ active, children, title, subtitle, actions, maxWidth 
         <div className="mt-auto flex flex-col gap-3 pt-4">
           <div className="border-t border-line" />
           <nav className="flex flex-col gap-0.5">
+            <NavItem href="/trash" icon={<Trash2 size={16} strokeWidth={1.9} />} label="回收站" active={active === 'trash'} />
             <NavItem href="/settings" icon={<Settings2 size={16} strokeWidth={1.9} />} label="设置" active={active === 'settings' || active === 'sync'} />
           </nav>
 

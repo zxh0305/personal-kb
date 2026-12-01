@@ -391,7 +391,6 @@ export function LibraryPage({ navigate, query }: { navigate: (to: string) => voi
               </div>
             ))}
             <div className="my-2 h-px bg-line" />
-            <TreeItem icon={<Trash2 size={13} />} label="回收站" onClick={() => navigate('/trash')} />
           </div>
 
           <div className="shrink-0 border-t border-line px-2.5 pt-3">

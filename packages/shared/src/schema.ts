@@ -269,7 +269,7 @@ export interface DocumentDtoWithSnippet extends DocumentDto {
 /** 回收站条目（文档 / 笔记的软删除记录） */
 export interface TrashItemDto {
   id: string
-  kind: 'doc' | 'note'
+  kind: 'doc' | 'note' | 'todo'
   name: string
   /** 所属分类路径 / 文件夹名，未归类时为空串 */
   location: string
@@ -277,6 +277,8 @@ export interface TrashItemDto {
   sizeBytes?: number
   deletedAt: Millis
   updatedAt: Millis
+  /** 仅待办：删除前是否已完成 */
+  done?: boolean
 }
 
 /* ---------- 统计 / 首页 ---------- */
