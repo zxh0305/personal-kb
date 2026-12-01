@@ -303,3 +303,65 @@ test('AI：对话自动保存、同范围续写、按三种范围分组回读、
   await call('DELETE', `/api/ai/sessions/${sidD}`)
   await call('DELETE', `/api/library/${doc.id}`)
 })
+
+test('AI：会话文件夹 —— 新建 / 改名 / 对话归属与移动 / 删除后对话回到「所有」', async () => {
+  const folderOf = async (sid: string) => ((await call('GET', `/api/ai/sessions/${sid}`)).json!.data as { folderId: string | null }).folderId
+  const askIn = async (body: Record<string, unknown>) => {
+    const res = await app.fetch(new Request('http://127.0.0.1/api/ai/ask', { method: 'POST', headers: { 'content-type': 'application/json', origin: ORIGIN }, body: JSON.stringify(body) }))
+    return (await readSse(res)).find((e) => e.type === 'done') as { sessionId?: string } | undefined
+  }
+
+  // 新建：重名、空名拒绝
+  const created = await call('POST', '/api/ai/folders', { name: 'E2E 文件夹' })
+  assert.equal(created.status, 201)
+  const fid = created.json!.data.id as string
+  assert.equal((await call('POST', '/api/ai/folders', { name: 'E2E 文件夹' })).status, 409, '重名应拒绝')
+  assert.equal((await call('POST', '/api/ai/folders', { name: '   ' })).status, 400, '空名应拒绝')
+  const list = async () => ((await call('GET', '/api/ai/folders')).json!.data as { items: { id: string; name: string }[] }).items
+  assert.ok((await list()).some((f) => f.id === fid))
+
+  // 新对话直接归到文件夹；续写不改归属
+  scripted = { content: ['文件夹里的回答。'] }
+  const e1 = await askIn({ question: 'E2E 文件夹里的对话', folderId: fid })
+  const s1 = e1!.sessionId!
+  assert.equal(await folderOf(s1), fid)
+  await askIn({ question: 'E2E 文件夹里续写', sessionId: s1 })
+  assert.equal(await folderOf(s1), fid, '续写后归属不变')
+  assert.equal(((await call('GET', `/api/ai/sessions/${s1}`)).json!.data as { turns: unknown[] }).turns.length, 4)
+
+  // 归属到不存在的文件夹：直接拒绝，不调模型、不留半条对话
+  scripted = null
+  const bad = await app.fetch(new Request('http://127.0.0.1/api/ai/ask', { method: 'POST', headers: { 'content-type': 'application/json', origin: ORIGIN }, body: JSON.stringify({ question: 'E2E 坏文件夹', folderId: 'aif_nope' }) }))
+  assert.equal(bad.status, 404)
+  assert.equal((await call('POST', '/api/ai/sessions/append', { question: 'E2E 坏文件夹2', answer: 'x', folderId: 'aif_nope' })).status, 404)
+  assert.ok(!((await call('GET', '/api/ai/sessions')).json!.data as { items: { title: string }[] }).items.some((s) => s.title.startsWith('E2E 坏文件夹')), '校验失败不应留下对话')
+
+  // 没归类的对话留在「所有」（folderId = null）；可以拖进文件夹、拖回「所有」
+  const s2 = (await call('POST', '/api/ai/sessions/append', { question: 'E2E 所有里的对话', answer: '答' })).json!.data.sessionId as string
+  assert.equal(await folderOf(s2), null)
+  assert.equal((await call('PATCH', `/api/ai/sessions/${s2}`, { folderId: fid })).status, 200)
+  assert.equal(await folderOf(s2), fid)
+  assert.equal((await call('PATCH', `/api/ai/sessions/${s2}`, { folderId: 'aif_nope' })).status, 404, '目标文件夹不存在')
+  assert.equal((await call('PATCH', `/api/ai/sessions/${s2}`, {})).status, 400, '空请求体')
+  assert.equal(((await call('GET', '/api/ai/sessions')).json!.data as { items: { id: string; folderId: string | null }[] }).items.find((x) => x.id === s2)!.folderId, fid, '列表摘要带 folderId')
+  assert.equal((await call('PATCH', `/api/ai/sessions/${s2}`, { folderId: null })).status, 200)
+  assert.equal(await folderOf(s2), null)
+
+  // 改名（重名拒绝）
+  assert.equal((await call('PATCH', `/api/ai/folders/${fid}`, { name: 'E2E 改名' })).status, 200)
+  assert.equal((await list()).find((f) => f.id === fid)!.name, 'E2E 改名')
+  assert.equal((await call('PATCH', '/api/ai/folders/aif_nope', { name: 'x' })).status, 404)
+
+  // 删除文件夹：里面的对话不删，回到「所有」
+  await call('PATCH', `/api/ai/sessions/${s2}`, { folderId: fid })
+  const del = await call('DELETE', `/api/ai/folders/${fid}`)
+  assert.equal(del.status, 200)
+  assert.equal((del.json!.data as { moved: number }).moved, 2)
+  assert.equal(await folderOf(s1), null)
+  assert.equal(await folderOf(s2), null)
+  assert.ok(!(await list()).some((f) => f.id === fid))
+  assert.equal((await call('DELETE', `/api/ai/folders/${fid}`)).status, 404)
+
+  await call('DELETE', `/api/ai/sessions/${s1}`)
+  await call('DELETE', `/api/ai/sessions/${s2}`)
+})

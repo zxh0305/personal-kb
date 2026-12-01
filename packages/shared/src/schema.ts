@@ -373,6 +373,8 @@ export interface AiSessionDto {
   categoryId: string | null
   /** 用户勾选的文档 id（显式指定时） */
   docIds: string[] | null
+  /** 所属会话文件夹；null = 没归类，留在「所有」 */
+  folderId: string | null
   turns: AiTurn[]
   createdAt: Millis
   updatedAt: Millis
@@ -383,8 +385,16 @@ export interface AiSessionSummary {
   title: string
   categoryId: string | null
   docIds: string[] | null
+  folderId: string | null
   turnCount: number
   updatedAt: Millis
+}
+
+/** AI 洞察里的会话文件夹：用户自己建，用来整理对话记录 */
+export interface AiFolderDto {
+  id: string
+  name: string
+  createdAt: Millis
 }
 
 export type AiAnalysisKind = 'summary' | 'keypoints' | 'outline' | 'terms' | 'action'

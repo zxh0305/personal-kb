@@ -13,11 +13,11 @@ import type { Context } from 'hono'
 import type { Client } from '@libsql/client'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { ok } from '../lib/errors.ts'
+import { conflict, notFound, ok } from '../lib/errors.ts'
 import { parse } from '../lib/validate.ts'
 import { extractDocText } from '../lib/extract.ts'
 import { AiError, chatOnce, chatStream, extractJson, getAiSettings, saveAiSettings, type AiSettings, type ChatMsg } from '../lib/ai.ts'
-import { newId, type AiSessionDto, type AiSessionSummary, type AiTurn } from '@zhiji/shared'
+import { newId, type AiFolderDto, type AiSessionDto, type AiSessionSummary, type AiTurn } from '@zhiji/shared'
 
 export interface DocRow {
   id: string
@@ -202,7 +202,53 @@ export function aiRoutes(db: Client, docsDir: string) {
     })
   })
 
-  /* ---------- 对话记录：自动保存、按范围分组回读 ---------- */
+  /* ---------- 会话文件夹：用户自建，用来整理对话记录 ---------- */
+
+  async function getFolder(id: string) {
+    const r = await db.execute('SELECT * FROM ai_folders WHERE id = ?', [id])
+    return r.rows.length ? (r.rows[0] as unknown as { id: string; name: string; created_at: number }) : null
+  }
+  const toFolder = (r: { id: string; name: string; created_at: number }): AiFolderDto => ({ id: String(r.id), name: String(r.name), createdAt: Number(r.created_at) })
+
+  /** 文件夹名不能重复（同一层级的平铺列表，重名会分不清） */
+  async function assertFolderNameFree(name: string, exceptId?: string) {
+    const dup = await db.execute('SELECT id FROM ai_folders WHERE name = ? AND id <> ?', [name, exceptId ?? ''])
+    if (dup.rows.length) throw conflict(`已有名为「${name}」的文件夹`)
+  }
+
+  app.get('/folders', async (c) => {
+    const rows = (await db.execute('SELECT * FROM ai_folders ORDER BY sort_order, created_at')).rows as unknown as { id: string; name: string; created_at: number }[]
+    return ok(c, { items: rows.map(toFolder) })
+  })
+
+  app.post('/folders', async (c) => {
+    const input = parse(z.object({ name: z.string().trim().min(1, '请输入文件夹名称').max(40) }), await c.req.json().catch(() => ({})))
+    await assertFolderNameFree(input.name)
+    const max = await db.execute('SELECT COALESCE(MAX(sort_order), -1) AS m FROM ai_folders')
+    const id = newId('aif')
+    await db.execute('INSERT INTO ai_folders(id, name, sort_order, created_at) VALUES (?, ?, ?, ?)', [id, input.name, Number(max.rows[0].m) + 1, Date.now()])
+    return ok(c, toFolder((await getFolder(id))!), 201)
+  })
+
+  app.patch('/folders/:id', async (c) => {
+    const id = c.req.param('id')
+    const input = parse(z.object({ name: z.string().trim().min(1, '请输入文件夹名称').max(40) }), await c.req.json().catch(() => ({})))
+    if (!(await getFolder(id))) throw notFound('文件夹')
+    await assertFolderNameFree(input.name, id)
+    await db.execute('UPDATE ai_folders SET name = ? WHERE id = ?', [input.name, id])
+    return ok(c, toFolder((await getFolder(id))!))
+  })
+
+  /** 删文件夹不删对话：里面的对话移回「所有」 */
+  app.delete('/folders/:id', async (c) => {
+    const id = c.req.param('id')
+    if (!(await getFolder(id))) throw notFound('文件夹')
+    const moved = await db.execute('UPDATE ai_sessions SET folder_id = NULL WHERE folder_id = ?', [id])
+    await db.execute('DELETE FROM ai_folders WHERE id = ?', [id])
+    return ok(c, { deleted: true, moved: moved.rowsAffected })
+  })
+
+  /* ---------- 对话记录：自动保存，按文件夹整理；参考范围跟着会话存 ---------- */
 
   function toSession(row: Record<string, unknown>): AiSessionDto {
     return {
@@ -210,13 +256,14 @@ export function aiRoutes(db: Client, docsDir: string) {
       title: String(row.title),
       categoryId: row.category_id == null ? null : String(row.category_id),
       docIds: row.doc_ids ? (JSON.parse(String(row.doc_ids)) as string[]) : null,
+      folderId: row.folder_id == null ? null : String(row.folder_id),
       turns: JSON.parse(String(row.turns ?? '[]')) as AiTurn[],
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     }
   }
 
-  /** 列表；可按范围筛选：?categoryId=xxx，或 ?categoryId=all 表示"全部文档"范围 */
+  /** 列表（前端拿全量，按文件夹整理）；也可按参考范围筛选：?categoryId=all / docs / 分类 id */
   app.get('/sessions', async (c) => {
     // 范围筛选（三种互斥）：all = 全部文档自动选取；docs = 勾选了指定文档；其它 = 分类 id
     const cat = c.req.query('categoryId')
@@ -234,7 +281,7 @@ export function aiRoutes(db: Client, docsDir: string) {
     )
     const items: AiSessionSummary[] = rows.rows.map((r) => {
       const d = toSession(r)
-      return { id: d.id, title: d.title, categoryId: d.categoryId, docIds: d.docIds, turnCount: d.turns.length, updatedAt: d.updatedAt }
+      return { id: d.id, title: d.title, categoryId: d.categoryId, docIds: d.docIds, folderId: d.folderId, turnCount: d.turns.length, updatedAt: d.updatedAt }
     })
     return ok(c, { items })
   })
@@ -247,10 +294,12 @@ export function aiRoutes(db: Client, docsDir: string) {
         question: z.string().trim().min(1).max(200),
         answer: z.string().min(1).max(200_000),
         categoryId: z.string().max(40).optional().nullable(),
+        folderId: z.string().max(40).optional().nullable(),
       }),
       await c.req.json().catch(() => ({})),
     )
-    const id = await appendTurn({ sessionId: input.sessionId, question: input.question, answer: input.answer, refs: [], categoryId: input.categoryId ?? undefined })
+    if (input.folderId && !(await getFolder(input.folderId))) throw notFound('文件夹')
+    const id = await appendTurn({ sessionId: input.sessionId, question: input.question, answer: input.answer, refs: [], categoryId: input.categoryId ?? undefined, folderId: input.folderId ?? undefined })
     return ok(c, { sessionId: id })
   })
 
@@ -260,13 +309,25 @@ export function aiRoutes(db: Client, docsDir: string) {
     return ok(c, toSession(r.rows[0]))
   })
 
-  /** 改名（标题默认取第一问，用户可改） */
+  /** 改名（标题默认取第一问，用户可改）/ 移动到某个文件夹（folderId 为 null = 移回「所有」） */
   app.patch('/sessions/:id', async (c) => {
     const id = c.req.param('id')
-    const input = parse(z.object({ title: z.string().trim().min(1, '标题不能为空').max(80) }), await c.req.json().catch(() => ({})))
-    const r = await db.execute('UPDATE ai_sessions SET title = ? WHERE id = ?', [input.title, id])
-    if (r.rowsAffected === 0) throw new AiError(404, '对话不存在')
-    return ok(c, { id, title: input.title })
+    const input = parse(
+      z
+        .object({
+          title: z.string().trim().min(1, '标题不能为空').max(80).optional(),
+          folderId: z.string().max(40).nullable().optional(),
+        })
+        .refine((v) => v.title !== undefined || v.folderId !== undefined, { message: '没有要修改的内容' }),
+      await c.req.json().catch(() => ({})),
+    )
+    if (!(await db.execute('SELECT 1 AS x FROM ai_sessions WHERE id = ?', [id])).rows.length) throw new AiError(404, '对话不存在')
+    if (input.folderId !== undefined) {
+      if (input.folderId && !(await getFolder(input.folderId))) throw notFound('文件夹')
+      await db.execute('UPDATE ai_sessions SET folder_id = ? WHERE id = ?', [input.folderId, id])
+    }
+    if (input.title !== undefined) await db.execute('UPDATE ai_sessions SET title = ? WHERE id = ?', [input.title, id])
+    return ok(c, { id })
   })
 
   app.delete('/sessions/:id', async (c) => {
@@ -283,6 +344,8 @@ export function aiRoutes(db: Client, docsDir: string) {
     refs: { n: number; id: string; name: string; ext: string; category: string; readable: boolean }[]
     categoryId?: string
     docIds?: string[]
+    /** 新建对话时归到哪个文件夹；续写已有对话时不改归属 */
+    folderId?: string
   }): Promise<string> {
     const now = Date.now()
     let id = opts.sessionId
@@ -299,8 +362,8 @@ export function aiRoutes(db: Client, docsDir: string) {
     }
     const newSid = newId('sess')
     await db.execute(
-      'INSERT INTO ai_sessions(id, title, category_id, doc_ids, turns, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [newSid, opts.question.slice(0, 30), opts.categoryId ?? null, opts.docIds?.length ? JSON.stringify(opts.docIds) : null, JSON.stringify(turns), now, now],
+      'INSERT INTO ai_sessions(id, title, category_id, doc_ids, folder_id, turns, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [newSid, opts.question.slice(0, 30), opts.categoryId ?? null, opts.docIds?.length ? JSON.stringify(opts.docIds) : null, opts.folderId ?? null, JSON.stringify(turns), now, now],
     )
     return newSid
   }
@@ -315,12 +378,17 @@ export function aiRoutes(db: Client, docsDir: string) {
         categoryId: z.string().max(40).optional(),
         /** 明确指定的文档 id 列表（用户勾选时优先） */
         docIds: z.array(z.string().max(40)).max(20).optional(),
+        /** 新建对话时归到哪个文件夹（没传就留在「所有」） */
+        folderId: z.string().max(40).optional().nullable(),
         history: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(8000) })).max(12).optional(),
         /** 续写已有对话；不传则新建 */
         sessionId: z.string().max(40).optional(),
       }),
       await c.req.json().catch(() => ({})),
     )
+
+    // 归属文件夹要在回答之前就校验：等回答完再发现文件夹不存在，这段对话就存不下来了
+    if (input.folderId && !(await getFolder(input.folderId))) throw notFound('文件夹')
 
     // 候选：显式勾选优先；否则按相关度打分
     let picked: Scored[]
@@ -405,7 +473,7 @@ export function aiRoutes(db: Client, docsDir: string) {
           let sessionId: string | undefined
           if (answer.trim()) {
             try {
-              sessionId = await appendTurn({ sessionId: input.sessionId, question: input.question, answer, refs, categoryId: input.docIds?.length ? undefined : input.categoryId, docIds: input.docIds?.length ? input.docIds : undefined })
+              sessionId = await appendTurn({ sessionId: input.sessionId, question: input.question, answer, refs, categoryId: input.docIds?.length ? undefined : input.categoryId, docIds: input.docIds?.length ? input.docIds : undefined, folderId: input.folderId ?? undefined })
             } catch (e) {
               console.warn('[ai] 保存对话失败:', (e as Error).message)
             }
