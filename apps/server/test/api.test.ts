@@ -26,6 +26,8 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
   const json = (await res.json().catch(() => null)) as { ok: boolean; data?: unknown; error?: { code: string; message: string } } | null
   return { status: res.status, json }
 }
+/** 需要看响应头时用这个（call 只解析 JSON） */
+const raw = (path: string) => app.fetch(new Request(`http://127.0.0.1${path}`))
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'zhiji-test-'))
@@ -148,11 +150,19 @@ test('知识库：上传 → 文本读取 → 重命名 → 删除', async () =>
   assert.equal((await call('GET', `/api/library/${doc.id}`)).status, 404)
 })
 
-test('知识库：拒绝不支持的类型，示例数据预览给出明确提示', async () => {
+test('知识库：任何类型都能存（像本地磁盘），示例数据预览给出明确提示', async () => {
   const form = new FormData()
   form.append('file', new File(['x'], 'evil.exe', { type: 'application/octet-stream' }))
   const res = await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))
-  assert.equal(res.status, 415)
+  assert.equal(res.status, 201, '不限制类型')
+  const exe = (await res.json()).data as { id: string; ext: string; name: string }
+  assert.equal(exe.ext, 'exe')
+  assert.equal(exe.name, 'evil')
+  const exeFile = await raw(`/api/library/public/${exe.id}/file?download=1`)
+  assert.equal(exeFile.status, 200)
+  assert.equal(exeFile.headers.get('content-type'), 'application/octet-stream')
+  assert.match(decodeURIComponent(exeFile.headers.get('content-disposition') ?? ''), /evil\.exe/)
+  await call('DELETE', `/api/library/${exe.id}`)
 
   const docs = (await call('GET', '/api/library?q=V2.3')).json!.data as { items: { id: string }[] }
   const file = await call('GET', `/api/library/public/${docs.items[0].id}/file`)
@@ -397,11 +407,13 @@ test('知识库：替换文件保留元数据、更新类型，旧文件入版�
   assert.equal(vers.items[0].label, '替换文件')
   assert.equal(vers.items[0].ext, 'docx')
 
-  // 拒绝不支持的替换类型
+  // 换成别的类型也可以（比如把 Word 换成一张图）：扩展名跟着变，旧文件照样留档
   const bad = new FormData()
-  bad.append('file', new File(['x'], 'evil.exe', { type: 'application/octet-stream' }))
+  bad.append('file', new File(['png-bytes'], 'replacement.png', { type: 'image/png' }))
   const badRes = await app.fetch(new Request(`http://127.0.0.1/api/library/${d.id}/replace`, { method: 'POST', body: bad }))
-  assert.equal(badRes.status, 415)
+  assert.equal(badRes.status, 200)
+  assert.equal(((await badRes.json()).data as { ext: string }).ext, 'png')
+  assert.equal((await raw(`/api/library/public/${d.id}/file`)).headers.get('content-type'), 'image/png')
 
   await call('DELETE', `/api/library/${d.id}`)
 })
@@ -647,4 +659,90 @@ test('回收站：待办进回收站、可恢复、可彻底删除；原清单�
   assert.equal(((await call('GET', '/api/todos/trash')).json!.data as { items: { id: string }[] }).items.some((i) => i.id === t.id), false)
   const emptied = (await call('POST', '/api/todos/trash/empty')).json!.data as { purged: number }
   assert.ok(emptied.purged >= 1)
+})
+
+test('知识库：网页 / 表格 / 文本类能读出文字，图片不能；压缩包能列出内容；没扩展名也行', async () => {
+  const upload = async (name: string, content: string | Uint8Array, type = 'application/octet-stream') => {
+    const form = new FormData()
+    form.append('file', new File([content as BlobPart], name, { type }))
+    const res = await app.fetch(new Request('http://127.0.0.1/api/library/upload', { method: 'POST', body: form }))
+    assert.equal(res.status, 201, `${name} 应能上传`)
+    return (await res.json()).data as { id: string; ext: string; name: string }
+  }
+  /** 返回 { status, content }；content 在非 200 时为 undefined */
+  const text = async (id: string) => {
+    const r = await call('GET', `/api/library/public/${id}/text`)
+    return { status: r.status, content: (r.json?.data as { content: string } | undefined)?.content }
+  }
+  const readable = async () => {
+    const items = ((await call('GET', '/api/ai/documents')).json!.data as { items: { id: string; readable: boolean }[] }).items
+    return new Map(items.map((i) => [i.id, i.readable]))
+  }
+
+  // 网页：正文能读出来给 AI / 检索，脚本不算内容；直接打开时带沙箱头
+  const html = await upload('采集系统说明.html', '<html><body><script>alert(1)</script><h1>麦芽GEO采集系统</h1><p>接口鉴权说明正文</p></body></html>', 'text/html')
+  const htmlText = await text(html.id)
+  assert.equal(htmlText.status, 200)
+  assert.match(htmlText.content ?? '', /麦芽GEO采集系统/)
+  const htmlFile = await raw(`/api/library/public/${html.id}/file`)
+  assert.equal(htmlFile.headers.get('content-type'), 'text/html; charset=utf-8')
+  assert.match(htmlFile.headers.get('content-security-policy') ?? '', /sandbox/, '网页直接打开时必须被沙箱隔离')
+  const found = (await call('GET', '/api/search?q=' + encodeURIComponent('鉴权说明正文'))).json!.data as { documents: { id: string; snippet?: string }[] }
+  assert.ok(found.documents.some((d) => d.id === html.id && !d.snippet?.includes('alert')), '全文检索能搜到网页正文，且片段里没有脚本')
+
+  // csv / 代码 / 配置：直接读
+  const csv = await upload('名单.csv', '姓名,部门\n张三,研发\n', 'text/csv')
+  assert.match((await text(csv.id)).content ?? '', /张三/)
+  const py = await upload('脚本.py', 'def main():\n    print("hello")\n', 'text/plain')
+  assert.equal((await text(py.id)).content?.includes('print'), true)
+
+  // 用 JSZip 现做一个最小 xlsx：共享字符串 + 一个工作表两行
+  const { default: JSZip } = await import('jszip')
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>')
+  zip.file('_rels/.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+  zip.file('xl/workbook.xml', '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')
+  zip.file('xl/_rels/workbook.xml.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>')
+  zip.file('xl/sharedStrings.xml', '<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2"><si><t>接口</t></si><si><t>说明</t></si></sst>')
+  zip.file('xl/worksheets/sheet1.xml', '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2"><v>42</v></c><c r="C2" t="inlineStr"><is><t>行内</t></is></c></row></sheetData></worksheet>')
+  const xlsx = await upload('接口清单.xlsx', await zip.generateAsync({ type: 'uint8array' }))
+  const xlsxText = (await text(xlsx.id)).content ?? ''
+  assert.match(xlsxText, /\| 接口 \| 说明 \|/, '第一行是表头')
+  assert.match(xlsxText, /\| 42 \| +\| 行内 \|/, '空单元格要补位')
+
+  // 图片：能存能下载，但读不出文字
+  const png = await upload('流程图.png', new Uint8Array([137, 80, 78, 71]), 'image/png')
+  assert.equal((await text(png.id)).status, 415)
+  assert.equal((await raw(`/api/library/public/${png.id}/file`)).headers.get('content-type'), 'image/png')
+
+  // 没扩展名的文件：名字原样保留
+  const noExt = await upload('Makefile', 'all:\n\techo hi\n', 'text/plain')
+  assert.equal(noExt.name, 'Makefile')
+  assert.equal(noExt.ext, '')
+  assert.match(decodeURIComponent((await raw(`/api/library/public/${noExt.id}/file?download=1`)).headers.get('content-disposition') ?? ''), /Makefile$/)
+
+  // 压缩包：列出条目
+  const zip2 = new JSZip()
+  zip2.file('docs/a.md', '# a')
+  zip2.file('src/main.py', 'print(1)')
+  const archive = await upload('资料.zip', await zip2.generateAsync({ type: 'uint8array' }))
+  const listing = (await call('GET', `/api/library/public/${archive.id}/archive`)).json!.data as { entries: { name: string }[]; total: number }
+  assert.deepEqual(listing.entries.map((e) => e.name).sort(), ['docs/a.md', 'src/main.py'])
+  assert.equal((await call('GET', `/api/library/public/${png.id}/archive`)).status, 415, '非 zip 不能列目录')
+
+  // AI 可读标记 & 按种类筛选
+  const r = await readable()
+  assert.equal(r.get(html.id), true)
+  assert.equal(r.get(csv.id), true)
+  assert.equal(r.get(py.id), true)
+  assert.equal(r.get(xlsx.id), true)
+  assert.equal(r.get(png.id), false)
+  const ids = async (q: string) => (((await call('GET', `/api/library?${q}`)).json!.data as { items: { id: string }[] }).items.map((i) => i.id))
+  assert.ok((await ids('kind=image')).includes(png.id) && !(await ids('kind=image')).includes(html.id))
+  assert.ok((await ids('kind=html')).includes(html.id))
+  assert.ok((await ids('kind=sheet')).includes(xlsx.id) && (await ids('kind=sheet')).includes(csv.id))
+  assert.ok((await ids('kind=other')).includes(noExt.id), '没扩展名的归「其它」')
+  assert.ok((await ids('kind=archive')).includes(archive.id))
+
+  for (const d of [html, csv, py, xlsx, png, noExt, archive]) await call('DELETE', `/api/library/${d.id}`)
 })
